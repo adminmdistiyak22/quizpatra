@@ -5,13 +5,11 @@ import {
   Crown,
   LogIn,
   LogOut,
-  Menu,
   Moon,
   Settings,
   Share2,
   Sun,
   User as UserIcon,
-  X,
 } from 'lucide-react';
 import { AccountProfileModal } from './components/AccountProfileModal';
 import { AdminAuthGate } from './components/AdminAuthGate';
@@ -30,6 +28,7 @@ import {
   DEFAULT_SETTINGS,
   DEFAULT_SHARE_DESCRIPTION,
   DEFAULT_SHARE_TITLE,
+  FIXED_OG_IMAGE_URL,
 } from './constants/themes';
 import {
   auth,
@@ -123,7 +122,6 @@ export default function App() {
 
   const [route, setRouteState] = useState<ActiveRoute>(() => parseRouteFromLocation());
   const [routeHistory, setRouteHistory] = useState<ActiveRoute[]>([]);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const setRoute = (next: ActiveRoute) => {
     const nextHash = routeToHash(next);
@@ -337,7 +335,6 @@ export default function App() {
   const shareTitle = (appConfig.shareTitle || '').trim() || DEFAULT_SHARE_TITLE;
   const shareDescription =
     (appConfig.shareDescription || '').trim() || DEFAULT_SHARE_DESCRIPTION;
-  const shareImageUrl = (appConfig.shareImageUrl || '').trim();
 
   useEffect(() => {
     const setMeta = (attr: 'name' | 'property', key: string, value: string) => {
@@ -351,17 +348,17 @@ export default function App() {
     };
 
     document.title = shareTitle;
-    const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const resolvedShareImg =
-      shareImageUrl && /^https?:\/\//i.test(shareImageUrl)
-        ? shareImageUrl
-        : `${origin}/api/share-image.jpg`;
+    const resolvedShareImg = FIXED_OG_IMAGE_URL;
 
     setMeta('name', 'description', shareDescription);
+    setMeta('property', 'og:type', 'website');
+    setMeta('property', 'og:url', 'https://quizpatra.onrender.com/');
     setMeta('property', 'og:title', shareTitle);
     setMeta('property', 'og:description', shareDescription);
     setMeta('property', 'og:image', resolvedShareImg);
-    setMeta('property', 'og:type', 'website');
+    setMeta('property', 'og:image:width', '1200');
+    setMeta('property', 'og:image:height', '630');
+    setMeta('property', 'og:image:type', 'image/jpeg');
     setMeta('name', 'twitter:card', 'summary_large_image');
     setMeta('name', 'twitter:title', shareTitle);
     setMeta('name', 'twitter:description', shareDescription);
@@ -379,7 +376,7 @@ export default function App() {
     } else if (link) {
       link.remove();
     }
-  }, [siteLogoUrl, shareTitle, shareDescription, shareImageUrl]);
+  }, [siteLogoUrl, shareTitle, shareDescription]);
 
   const activeDynamicPage = useMemo(() => {
     if (route.type !== 'page') return null;
@@ -758,49 +755,8 @@ export default function App() {
                 Google Sign In
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((m) => !m)}
-              className="md:hidden p-2 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
-              aria-label="Toggle Menu"
-            >
-              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-            </button>
           </div>
         </div>
-
-        {/* Mobile Drawer */}
-        {mobileMenuOpen && (
-          <div className="md:hidden px-4 pb-3 pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap gap-2 bg-white dark:bg-slate-900">
-            {[
-              { label: 'MCQ / Quiz', action: () => setRoute({ type: 'studio' }) },
-              ...(appConfig.notesStudioEnabled !== false
-                ? [{ label: 'Theory & Notes', action: () => setRoute({ type: 'notes' }) }]
-                : []),
-              { label: 'PDF Studio', action: () => setRoute({ type: 'pdf' }) },
-              { label: 'Board VVI / PYQ', action: () => setRoute({ type: 'vvi' }) },
-              { label: 'Plans', action: () => setRoute({ type: 'plans' }) },
-              { label: 'Help', action: () => setRoute({ type: 'help' }) },
-              ...visiblePages.map((p) => ({
-                label: p.title,
-                action: () => setRoute({ type: 'page', slug: p.slug }),
-              })),
-            ].map((item) => (
-              <button
-                key={item.label}
-                type="button"
-                onClick={() => {
-                  item.action();
-                  setMobileMenuOpen(false);
-                }}
-                className="px-3 py-1.5 text-xs font-medium bg-slate-100 dark:bg-slate-800 rounded-lg text-slate-800 dark:text-slate-100"
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        )}
       </header>
       )}
 
@@ -986,6 +942,7 @@ export default function App() {
             isProActive={proActive}
             onOpenPlans={() => setRoute({ type: 'plans' })}
             onTrackExport={() => trackDailyMetric('exports')}
+            onShareWebsite={handleShareWebsite}
             onNotify={notify}
           />
         )}

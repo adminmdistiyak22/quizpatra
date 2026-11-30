@@ -113,10 +113,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [dirtyConfig, setDirtyConfig] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
   const siteLogoInputRef = useRef<HTMLInputElement | null>(null);
-  const shareImageInputRef = useRef<HTMLInputElement | null>(null);
   const qrInputRef = useRef<HTMLInputElement | null>(null);
   const wmLogoInputRef = useRef<HTMLInputElement | null>(null);
-  const rawUploadsRef = useRef<{ logo?: string; share?: string }>({});
+  const rawUploadsRef = useRef<{ logo?: string }>({});
   const [cropModal, setCropModal] = useState<{
     mode: CropModalMode;
     imageSrc: string;
@@ -411,26 +410,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     e.target.value = '';
   };
 
-  const handleShareImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const rawDataUrl = await readFileAsDataUrl(file);
-      rawUploadsRef.current.share = rawDataUrl;
-      setCropModal({ mode: 'share', imageSrc: rawDataUrl });
-    } catch {
-      onNotify('error', 'Share Photo upload failed.');
-    }
-    e.target.value = '';
-  };
-
   const openAdjustModal = (mode: CropModalMode) => {
-    const src =
-      mode === 'logo'
-        ? rawUploadsRef.current.logo || draftConfig.siteLogoUrl || ''
-        : rawUploadsRef.current.share || draftConfig.shareImageUrl || '';
+    if (mode !== 'logo') return;
+    const src = rawUploadsRef.current.logo || draftConfig.siteLogoUrl || '';
     if (!src) return;
-    setCropModal({ mode, imageSrc: src });
+    setCropModal({ mode: 'logo', imageSrc: src });
   };
 
   const handleWmLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1506,7 +1490,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       Share Preview
                     </h3>
                     <p className="text-xs text-slate-400">
-                      WhatsApp aur social media par website link share karne par yahi photo (1200×630), title aur description dikhega.
+                      WhatsApp aur social media par website link share karne par fixed <span className="font-mono text-emerald-300">og-image.jpg</span> (1200×630) aur neeche diya gaya Title / Description dikhega.
                     </p>
                   </div>
                   <span className="text-[11px] font-mono-tabular px-2.5 py-1 rounded-lg bg-[#0B1220] border border-slate-800 text-slate-300">
@@ -1515,72 +1499,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                  {/* Left: Large 16:9 Share Photo Upload & Preview */}
-                  <div className="lg:col-span-7 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="block text-xs font-semibold text-slate-200">
-                        1. Share Photo (16:9) — Size 1200×630
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => shareImageInputRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-colors cursor-pointer"
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          {draftConfig.shareImageUrl ? 'Change Share Photo' : 'Upload Share Photo'}
-                        </button>
-                        {draftConfig.shareImageUrl && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => openAdjustModal('share')}
-                              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-[#0B1220] border border-emerald-500/60 text-emerald-300 hover:border-emerald-400 rounded-xl cursor-pointer"
-                            >
-                              <Crop className="w-3.5 h-3.5" />
-                              Zoom / Move
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                rawUploadsRef.current.share = undefined;
-                                setDraftConfig((c) => ({ ...c, shareImageUrl: '' }));
-                              }}
-                              className="px-2.5 py-2 text-xs font-medium text-rose-400 hover:underline cursor-pointer"
-                            >
-                              Remove
-                            </button>
-                          </>
-                        )}
-                        <input
-                          ref={shareImageInputRef}
-                          type="file"
-                          accept="image/*"
-                          onChange={handleShareImageUpload}
-                          className="hidden"
-                        />
-                      </div>
+                  {/* Left: Fixed og-image.jpg WhatsApp Preview Card */}
+                  <div className="lg:col-span-7 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                        <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+                        WhatsApp Share Card Preview (public/og-image.jpg)
+                      </span>
                     </div>
 
-                    {/* Large 16:9 Preview Box */}
                     <div className="rounded-2xl overflow-hidden border border-slate-700/80 bg-[#0B1220] shadow-lg">
-                      <div className="relative w-full aspect-video bg-slate-950 flex items-center justify-center overflow-hidden">
+                      <div className="relative w-full aspect-[1200/630] bg-slate-950 flex items-center justify-center overflow-hidden">
                         <img
-                          src={draftConfig.shareImageUrl || '/share-preview-default.jpg'}
-                          alt="WhatsApp 16:9 Share Preview"
-                          referrerPolicy="no-referrer"
+                          src="/og-image.jpg"
+                          alt="QuizPatra 1200x630 Share Preview"
                           className="w-full h-full object-cover"
                         />
-                        {!draftConfig.shareImageUrl && (
-                          <div className="absolute bottom-2.5 left-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-700/80 text-[11px] text-slate-200">
-                            <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
-                            Default 1200×630 Share Banner (Upload karke badal sakte hain)
-                          </div>
-                        )}
                       </div>
                       <div className="p-3.5 bg-[#111B2E] border-t border-slate-800 space-y-1">
                         <p className="text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
-                          WhatsApp Link Card Preview
+                          quizpatra.onrender.com
                         </p>
                         <p className="text-sm font-bold text-white line-clamp-1">
                           {(draftConfig.shareTitle ?? DEFAULT_SHARE_TITLE).trim() || DEFAULT_SHARE_TITLE}
@@ -1597,7 +1535,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="lg:col-span-5 space-y-4">
                     <div>
                       <label className="block text-xs font-semibold text-slate-200 mb-1.5">
-                        2. Share Title
+                        1. Share Title
                       </label>
                       <input
                         type="text"
@@ -1613,7 +1551,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                     <div>
                       <label className="block text-xs font-semibold text-slate-200 mb-1.5">
-                        3. Share Description
+                        2. Share Description
                       </label>
                       <textarea
                         rows={4}
@@ -1628,7 +1566,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </div>
 
                     <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Website Logo aur Favicon alag rehte hain — WhatsApp share preview me sirf yahi Share Photo (1200×630), Share Title aur Share Description dikhta hai.
+                      Share image hamesha static <span className="font-mono text-slate-300">og-image.jpg</span> file se aati hai taaki WhatsApp crawler use bina rukawat ke dikha sake.
                     </p>
                   </div>
                 </div>
@@ -1987,18 +1925,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       <ImageCropAdjustModal
         isOpen={Boolean(cropModal)}
-        mode={cropModal?.mode || 'share'}
+        mode="logo"
         imageSrc={cropModal?.imageSrc || ''}
         onCancel={() => setCropModal(null)}
         onApply={(croppedDataUrl) => {
           if (!cropModal) return;
-          if (cropModal.mode === 'logo') {
-            setDraftConfig((c) => ({ ...c, siteLogoUrl: croppedDataUrl }));
-            onNotify('info', 'Website Logo set ho gaya — Save Changes dabakar live karein.');
-          } else {
-            setDraftConfig((c) => ({ ...c, shareImageUrl: croppedDataUrl }));
-            onNotify('info', 'Share Photo (1200×630) set ho gaya — Save Changes dabakar live karein.');
-          }
+          setDraftConfig((c) => ({ ...c, siteLogoUrl: croppedDataUrl }));
+          onNotify('info', 'Website Logo set ho gaya — Save Changes dabakar live karein.');
           setCropModal(null);
         }}
       />

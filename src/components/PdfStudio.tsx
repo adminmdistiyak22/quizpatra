@@ -20,8 +20,11 @@ import {
   LayoutGrid,
   ListChecks,
   Loader2,
+  Palette,
+  PenLine,
   Plus,
   RotateCcw,
+  Share2,
   Sparkles,
   Trash2,
   Upload,
@@ -64,6 +67,7 @@ interface PdfStudioProps {
   isProActive: boolean;
   onOpenPlans: () => void;
   onTrackExport: () => void;
+  onShareWebsite?: () => void;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
@@ -476,6 +480,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   isProActive,
   onOpenPlans,
   onTrackExport,
+  onShareWebsite,
   onNotify,
 }) => {
   const [doc, setDoc] = useState<PdfDocumentData>(() => loadInitialPdfDoc(studioSettings));
@@ -505,6 +510,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const [formattingPasteWithAi, setFormattingPasteWithAi] = useState(false);
 
   // Compact UI collapse toggles (collapsed by default for clean fast workflow)
+  const [leftCardTab, setLeftCardTab] = useState<'create' | 'design'>('create');
   const [showHeaderSettings, setShowHeaderSettings] = useState(false);
   const [expandedBlockIds, setExpandedBlockIds] = useState<Record<string, boolean>>({});
 
@@ -1001,10 +1007,18 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-5">
+      <input
+        ref={logoInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleUploadLogo}
+        className="hidden"
+      />
       {/* Top Status & Quick Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-          <span className="font-bold text-slate-900 dark:text-slate-100 text-sm">
+          <span className="inline-flex items-center gap-1.5 font-bold text-slate-900 dark:text-slate-100 text-sm">
+            <FileText className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
             Easy All-Subject PDF Studio
           </span>
           <span aria-hidden="true">·</span>
@@ -1028,36 +1042,24 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             <Eye className="w-3.5 h-3.5" />
             Preview / Edit PDF
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setDoc(createDefaultPdfDocument(studioSettings));
-              onNotify('info', 'Sample PDF template load ho gaya.');
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Sample Load
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setDoc((prev) => ({ ...prev, blocks: [] }));
-              onNotify('info', 'Sabhi blocks clear ho gaye — ab naya content add karein.');
-            }}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-rose-200 dark:border-rose-900/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Clear
-          </button>
           {!isProActive && (
             <button
               type="button"
               onClick={onOpenPlans}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-lg hover:bg-amber-500/25"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 rounded-lg hover:bg-amber-500/25 whitespace-nowrap shrink-0"
             >
               <Crown className="w-3.5 h-3.5" />
-              Remove Watermark
+              Go Pro (₹{appConfig.plan1DayPrice})
+            </button>
+          )}
+          {onShareWebsite && (
+            <button
+              type="button"
+              onClick={onShareWebsite}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 hover:border-indigo-500 whitespace-nowrap shrink-0"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              Share
             </button>
           )}
         </div>
@@ -1068,44 +1070,184 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         {/* LEFT: Streamlined Fast PDF Creator */}
         <div className="lg:col-span-6 space-y-4">
           {/* Card 1: 1-Step Fast All-Subject PDF Maker */}
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 space-y-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                1. Fast PDF Banayein (Har Subject ke liye)
-              </h2>
-              <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-[11px] font-semibold">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+            <div className="px-4 pt-3 pb-2 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg overflow-x-auto no-scrollbar max-w-full">
                 <button
                   type="button"
-                  onClick={() => setInsertMode('replace')}
-                  className={`px-2.5 py-1 rounded-md ${
-                    insertMode === 'replace'
-                      ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
+                  onClick={() => setLeftCardTab('create')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    leftCardTab === 'create'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
-                  Naya PDF
+                  PDF Content ({doc.blocks.length})
                 </button>
                 <button
                   type="button"
-                  onClick={() => setInsertMode('append')}
-                  className={`px-2.5 py-1 rounded-md ${
-                    insertMode === 'append'
-                      ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
+                  onClick={() => setLeftCardTab('design')}
+                  className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    leftCardTab === 'design'
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                   }`}
                 >
-                  Niche Add
+                  <Palette className="w-3.5 h-3.5" />
+                  Theme &amp; Logo
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {doc.blocks.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDoc((prev) => ({ ...prev, blocks: [] }));
+                      onNotify('info', 'Sabhi blocks clear ho gaye — ab naya content add karein.');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 hover:bg-rose-100 dark:hover:bg-rose-950/60 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDoc(createDefaultPdfDocument(studioSettings));
+                    setLeftCardTab('create');
+                    onNotify('info', 'Sample PDF template load ho gaya.');
+                  }}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:underline whitespace-nowrap shrink-0"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Sample Load
                 </button>
               </div>
             </div>
 
-            {/* 3 Clear Input Modes */}
-            <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
+            {leftCardTab === 'design' && (
+              <div className="p-4 space-y-3.5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                      Coaching / Teacher Name
+                    </label>
+                    <input
+                      type="text"
+                      value={doc.instituteName}
+                      onChange={(e) =>
+                        setDoc((p) => ({ ...p, instituteName: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                      PDF Title
+                    </label>
+                    <input
+                      type="text"
+                      value={doc.docTitle}
+                      onChange={(e) => setDoc((p) => ({ ...p, docTitle: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                      Subject / Subtitle
+                    </label>
+                    <input
+                      type="text"
+                      value={doc.subtitle}
+                      onChange={(e) => setDoc((p) => ({ ...p, subtitle: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                      Class / Batch
+                    </label>
+                    <input
+                      type="text"
+                      value={doc.batchOrClass}
+                      onChange={(e) =>
+                        setDoc((p) => ({ ...p, batchOrClass: e.target.value }))
+                      }
+                      placeholder="e.g. Class 10 / SSC CGL"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => logoInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-indigo-500 font-semibold"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {doc.logoUrl ? 'Logo Change' : 'Upload Logo'}
+                  </button>
+                  {doc.logoUrl && (
+                    <>
+                      <img
+                        src={doc.logoUrl}
+                        alt="Coaching Logo"
+                        className="w-8 h-8 rounded object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setDoc((p) => ({ ...p, logoUrl: '' }))}
+                        className="px-2.5 py-2 rounded-xl border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400"
+                      >
+                        Remove
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <div className="pt-1 space-y-1.5">
+                  <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Coaching Brand Theme (MCQ Style + Custom Color)
+                  </label>
+                  <BrandThemeSelector
+                    selectedThemeId={doc.themePresetId || (doc.colorTheme === 'classic' ? 'classic-slate' : doc.colorTheme === 'emerald' ? 'notebook-ruled' : 'clean-paper')}
+                    customBrandTheme={doc.customBrandTheme}
+                    isProActive={isProActive}
+                    onSelectPreset={(themeId) =>
+                      setDoc((p) => ({
+                        ...p,
+                        themePresetId: themeId,
+                        colorTheme:
+                          themeId === 'classic-slate'
+                            ? 'classic'
+                            : themeId === 'notebook-ruled' || themeId === 'chalkboard-green'
+                            ? 'emerald'
+                            : 'indigo',
+                      }))
+                    }
+                    onSelectCustomBrand={(nextBrand) =>
+                      setDoc((p) => ({
+                        ...p,
+                        themePresetId: 'custom-brand',
+                        customBrandTheme: nextBrand,
+                      }))
+                    }
+                  />
+                </div>
+              </div>
+            )}
+
+            {leftCardTab === 'create' && (
+            <div className="p-4 space-y-3.5">
+            {/* 3 Clear Input Modes (Clean stacked rows on mobile, 3-column on desktop) */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl border border-slate-200/80 dark:border-slate-700/80">
               <button
                 type="button"
                 onClick={() => setSourceTab('topic')}
-                className={`flex items-center justify-center gap-1.5 py-2 px-2 text-xs font-semibold rounded-lg transition-colors ${
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                   sourceTab === 'topic'
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700/60'
@@ -1116,35 +1258,61 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setSourceTab('text')}
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                  sourceTab === 'text'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700/60'
+                }`}
+              >
+                <PenLine className="w-3.5 h-3.5" />
+                Write Text / Paste
+              </button>
+              <button
+                type="button"
                 onClick={() => setSourceTab('image')}
-                className={`flex items-center justify-center gap-1.5 py-2 px-2 text-xs font-semibold rounded-lg transition-colors ${
+                className={`inline-flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                   sourceTab === 'image'
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700/60'
                 }`}
               >
                 <Camera className="w-3.5 h-3.5" />
-                Photo Scan
-              </button>
-              <button
-                type="button"
-                onClick={() => setSourceTab('text')}
-                className={`flex items-center justify-center gap-1.5 py-2 px-2 text-xs font-semibold rounded-lg transition-colors ${
-                  sourceTab === 'text'
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700/60'
-                }`}
-              >
-                <FileText className="w-3.5 h-3.5" />
-                Paste / Likhein
+                Image (Gallery / Camera)
               </button>
             </div>
 
-            {/* Subject Pills (Shared helper for Topic & AI Scan/Format) */}
+            {/* Subject Pills + Insert Mode (Shared helper for Topic & AI Scan) */}
             {(sourceTab === 'topic' || sourceTab === 'image') && (
               <div>
-                <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1.5">
-                  Subject Chunein:
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Subject Chunein:
+                  </span>
+                  <div className="inline-flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setInsertMode('replace')}
+                      className={`px-2 py-0.5 rounded-md ${
+                        insertMode === 'replace'
+                          ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Naya PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInsertMode('append')}
+                      className={`px-2 py-0.5 rounded-md ${
+                        insertMode === 'append'
+                          ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-300 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      Niche Add
+                    </button>
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {SUBJECT_OPTIONS.map((subj) => (
@@ -1499,6 +1667,8 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 + MCQ
               </button>
             </div>
+            </div>
+            )}
           </div>
 
           {/* Card 2: Collapsible Coaching Header, Layout & Print Style */}
@@ -1633,13 +1803,6 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                     />
                   </div>
                   <div className="flex items-center gap-2">
-                    <input
-                      ref={logoInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleUploadLogo}
-                      className="hidden"
-                    />
                     <button
                       type="button"
                       onClick={() => logoInputRef.current?.click()}

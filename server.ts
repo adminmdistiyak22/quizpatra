@@ -139,19 +139,16 @@ async function generateWithFastFallback<T>(params: {
     model: 'gemini-3.1-flash-lite' | 'gemini-4-hydrogen';
     thinkingLevel: ThinkingLevel;
     timeoutMs: number;
-  }> = params.hasImages
-    ? [
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 22000 },
-        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 18000 },
-      ]
-    : [
-        { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 15000 },
-        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 18000 },
-      ];
+    backoffMs: number;
+  }> = [
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 32000, backoffMs: 700 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 24000, backoffMs: 1400 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 28000, backoffMs: 0 },
+  ];
 
   let lastError: unknown;
   for (let i = 0; i < attempts.length; i++) {
-    const { model, thinkingLevel, timeoutMs } = attempts[i];
+    const { model, thinkingLevel, timeoutMs, backoffMs } = attempts[i];
     try {
       return await withTimeout(params.run(model, thinkingLevel), timeoutMs, model);
     } catch (err) {
@@ -160,16 +157,26 @@ async function generateWithFastFallback<T>(params: {
         typeof err === 'object' && err !== null && 'status' in err
           ? Number((err as { status?: unknown }).status)
           : 0;
-      if (i === attempts.length - 1 || status === 403 || status === 401) {
+      if (i === attempts.length - 1 || status === 403 || status === 401 || !isTransientAiError(err)) {
         throw err;
       }
-      if (!isTransientAiError(err) && i === attempts.length - 1) {
-        throw err;
+      if (backoffMs > 0) {
+        await sleep(backoffMs);
       }
-      await sleep(500);
     }
   }
   throw lastError;
+}
+
+function parseModelJson<T>(rawText: string): T {
+  let cleaned = (rawText || '').trim();
+  if (cleaned.startsWith('```')) {
+    cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/i, '').trim();
+  }
+  if (!cleaned) {
+    throw new Error('Empty JSON response from AI');
+  }
+  return JSON.parse(cleaned) as T;
 }
 
 function cleanStr(val: unknown, maxLen: number): string {
@@ -555,7 +562,7 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
       });
 
       const rawText = (response.text || '{}').trim();
-      const parsed = JSON.parse(rawText) as RawMcqPayload;
+      const parsed = parseModelJson<RawMcqPayload>(rawText);
       const rawList = Array.isArray(parsed.questions) ? parsed.questions : [];
       const baseTs = Date.now();
       const normalized = rawList
@@ -887,12 +894,12 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
       });
 
       const rawText = (response.text || '{}').trim();
-      const parsed = JSON.parse(rawText) as {
+      const parsed = parseModelJson<{
         docTitle?: unknown;
         subtitle?: unknown;
         blocks?: unknown;
         questions?: unknown;
-      };
+      }>(rawText);
       const baseTs = Date.now();
       const mcqQuestionList = isMcqPdfPaper && Array.isArray(parsed.questions) ? parsed.questions : [];
       const rawBlocks = isMcqPdfPaper
@@ -1150,7 +1157,7 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
     });
 
     const rawText = (response.text || '{}').trim();
-    const parsed = JSON.parse(rawText) as RawNotesPayload;
+    const parsed = parseModelJson<RawNotesPayload>(rawText);
     const rawSections = Array.isArray(parsed.sections) ? parsed.sections : [];
     const baseTs = Date.now();
     const sections = rawSections
@@ -1209,9 +1216,26 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
       });
       return;
     }
-    if (status === 400 || status === 403 || rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
+    if (status === 503 || rawMsg.includes('UNAVAILABLE')) {
+      res.status(503).json({
+        error: 'AI server par abhi zyada load hai. 5 second ruk kar dubara Generate dabayein.',
+      });
+      return;
+    }
+    if (
+      status === 401 ||
+      status === 403 ||
+      rawMsg.includes('API_KEY_INVALID') ||
+      rawMsg.includes('PERMISSION_DENIED')
+    ) {
       res.status(403).json({
-        error: 'Gemini API key permission issue. Settings > Secrets panel me GEMINI_API_KEY check karein.',
+        error: 'Gemini API key permission issue. Settings > Secrets (ya Render Environment Variables) me GEMINI_API_KEY check karein.',
+      });
+      return;
+    }
+    if (rawMsg.toLowerCase().includes('timed out')) {
+      res.status(504).json({
+        error: 'AI response me zyada samay lag gaya. Thoda chhota topic ya kam photos ke saath dubara try karein.',
       });
       return;
     }
@@ -1380,10 +1404,11 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
 
   const systemInstruction = `You are a Chief Board Paper Forecaster & 7-Year PYQ Analyst for 2027 ${board} Board Exams (Class ${classLevel} ${subject}). Your ONLY rule: select strictly high-probability (>85% chance, 86–98%) 2027 Board Exam questions by analyzing 5–7 year PYQ trends, 2–3 year missing/due topics, highest-weightage syllabus chapters, and annual repeat patterns. Never include low-chance or 50-50 questions, and NEVER include answers.`;
 
-  const timeoutMs = count > 25 ? 60000 : 38000;
-  const attempts: Array<{ model: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite'; thinkingLevel: ThinkingLevel }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL },
+  const timeoutMs = count > 25 ? 55000 : 34000;
+  const attempts: Array<{ model: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite'; thinkingLevel: ThinkingLevel; backoffMs: number }> = [
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, backoffMs: 700 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, backoffMs: 1400 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, backoffMs: 0 },
   ];
 
   let responseText = '';
@@ -1453,10 +1478,12 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
           typeof err === 'object' && err !== null && 'status' in err
             ? Number((err as { status?: unknown }).status)
             : 0;
-        if (i === attempts.length - 1 || status === 401 || status === 403) {
+        if (i === attempts.length - 1 || status === 401 || status === 403 || !isTransientAiError(err)) {
           throw err;
         }
-        await sleep(450);
+        if (attempt.backoffMs > 0) {
+          await sleep(attempt.backoffMs);
+        }
       }
     }
 
@@ -1464,7 +1491,7 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
       throw lastError || new Error('Empty AI response');
     }
 
-    const parsed = JSON.parse(responseText) as { questions?: unknown };
+    const parsed = parseModelJson<{ questions?: unknown }>(responseText);
     const rawList = Array.isArray(parsed.questions) ? parsed.questions : [];
     const baseTs = Date.now();
 
@@ -1569,9 +1596,20 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
       });
       return;
     }
-    if (status === 400 || status === 403 || rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
+    if (status === 503 || rawMsg.includes('UNAVAILABLE')) {
+      res.status(503).json({
+        error: 'AI server par abhi zyada load hai. 5 second ruk kar dubara Generate dabayein.',
+      });
+      return;
+    }
+    if (
+      status === 401 ||
+      status === 403 ||
+      rawMsg.includes('API_KEY_INVALID') ||
+      rawMsg.includes('PERMISSION_DENIED')
+    ) {
       res.status(403).json({
-        error: 'Gemini API key permission issue. Settings > Secrets panel me GEMINI_API_KEY check karein.',
+        error: 'Gemini API key permission issue. Settings > Secrets (ya Render Environment Variables) me GEMINI_API_KEY check karein.',
       });
       return;
     }
@@ -1581,15 +1619,25 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
   }
 }
 
-const DEFAULT_SHARE_TITLE = 'QuizPatra - Free MCQ Quiz, Notes & PDF Studio';
+const DEFAULT_SHARE_TITLE = 'QuizPatra - Free Mock Test | SSC, Railway & All Exams';
 const DEFAULT_SHARE_DESCRIPTION =
-  'Bihar Board & CBSE ke liye Free VVI Questions, MCQ Quiz Video aur Hindi PDF Studio. Bilkul Free.';
+  'SSC, Railway aur sabhi exams ke liye FREE mock test do. Latest pattern, instant result aur free me practice. Abhi test do!';
+const FIXED_OG_URL = 'https://quizpatra.onrender.com/';
+const FIXED_OG_IMAGE_URL = 'https://quizpatra.onrender.com/og-image.jpg';
+
+const LEGACY_SHARE_TITLES = new Set([
+  'QuizPatra - Free MCQ Quiz Video & PDF Studio',
+  'QuizPatra - Free MCQ Quiz, Notes & PDF Studio',
+]);
+
+const LEGACY_SHARE_DESCRIPTIONS = new Set([
+  'Teachers & Creators ke liye free MCQ Quiz Video (YouTube + Shorts) aur Hindi PDF Studio! Bihar Board & CBSE ke liye VVI Questions, Notes & PDF - Bilkul Free.',
+  'Bihar Board & CBSE ke liye Free VVI Questions, MCQ Quiz Video aur Hindi PDF Studio. Bilkul Free.',
+]);
 
 interface LiveSharePreviewConfig {
   shareTitle: string;
   shareDescription: string;
-  shareImageUrl: string;
-  versionHash: string;
 }
 
 interface FirebaseAppletJson {
@@ -1613,16 +1661,6 @@ function loadFirebaseWebConfig(): FirebaseAppletJson {
 const FIREBASE_WEB_CFG = loadFirebaseWebConfig();
 let sharePreviewCache: { data: LiveSharePreviewConfig; fetchedAt: number } | null = null;
 
-function shortHash(input: string): string {
-  if (!input) return 'default';
-  let h = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return (h >>> 0).toString(36);
-}
-
 async function getLiveSharePreviewConfig(forceRefresh = false): Promise<LiveSharePreviewConfig> {
   const now = Date.now();
   if (!forceRefresh && sharePreviewCache && now - sharePreviewCache.fetchedAt < 5000) {
@@ -1632,8 +1670,6 @@ async function getLiveSharePreviewConfig(forceRefresh = false): Promise<LiveShar
   const fallback: LiveSharePreviewConfig = sharePreviewCache?.data || {
     shareTitle: DEFAULT_SHARE_TITLE,
     shareDescription: DEFAULT_SHARE_DESCRIPTION,
-    shareImageUrl: '',
-    versionHash: 'default',
   };
 
   const { projectId, firestoreDatabaseId, apiKey } = FIREBASE_WEB_CFG;
@@ -1659,38 +1695,21 @@ async function getLiveSharePreviewConfig(forceRefresh = false): Promise<LiveShar
       fields?: Record<string, { stringValue?: string }>;
     };
     const fields = json.fields || {};
+    const rawTitle = (fields.shareTitle?.stringValue || '').trim().slice(0, 140);
+    const rawDesc = (fields.shareDescription?.stringValue || '').trim().slice(0, 320);
     const shareTitle =
-      (fields.shareTitle?.stringValue || '').trim().slice(0, 140) || DEFAULT_SHARE_TITLE;
+      !rawTitle || LEGACY_SHARE_TITLES.has(rawTitle) ? DEFAULT_SHARE_TITLE : rawTitle;
     const shareDescription =
-      (fields.shareDescription?.stringValue || '').trim().slice(0, 320) ||
-      DEFAULT_SHARE_DESCRIPTION;
-    const shareImageUrl = (fields.shareImageUrl?.stringValue || '').trim().slice(0, 350000);
+      !rawDesc || LEGACY_SHARE_DESCRIPTIONS.has(rawDesc) ? DEFAULT_SHARE_DESCRIPTION : rawDesc;
     const data: LiveSharePreviewConfig = {
       shareTitle,
       shareDescription,
-      shareImageUrl,
-      versionHash: shortHash(`${shareImageUrl}|${shareTitle}|${shareDescription}`),
     };
     sharePreviewCache = { data, fetchedAt: now };
     return data;
   } catch {
     return fallback;
   }
-}
-
-function resolvePublicOrigin(req: Request): string {
-  const fwdHost = req.headers['x-forwarded-host'];
-  const rawHost = Array.isArray(fwdHost) ? fwdHost[0] : fwdHost || req.headers.host || '';
-  const host = String(rawHost).split(',')[0].trim();
-  if (host && !/^127\.0\.0\.1|^localhost/i.test(host)) {
-    const fwdProto = req.headers['x-forwarded-proto'];
-    const rawProto = Array.isArray(fwdProto) ? fwdProto[0] : fwdProto || req.protocol || 'https';
-    const proto = String(rawProto).split(',')[0].trim() || 'https';
-    return `${proto}://${host}`;
-  }
-  const envUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
-  if (envUrl) return envUrl;
-  return host ? `http://${host}` : '';
 }
 
 function escapeHtmlAttr(val: string): string {
@@ -1703,17 +1722,13 @@ function escapeHtmlAttr(val: string): string {
 
 function injectShareMetaIntoHtml(
   html: string,
-  req: Request,
+  _req: Request,
   cfg: LiveSharePreviewConfig
 ): string {
-  const origin = resolvePublicOrigin(req);
-  const ogImageUrl = /^https?:\/\//i.test(cfg.shareImageUrl)
-    ? cfg.shareImageUrl
-    : `${origin}/api/share-image.jpg?v=${cfg.versionHash}`;
-
   const safeTitle = escapeHtmlAttr(cfg.shareTitle);
   const safeDesc = escapeHtmlAttr(cfg.shareDescription);
-  const safeImg = escapeHtmlAttr(ogImageUrl);
+  const safeUrl = escapeHtmlAttr(FIXED_OG_URL);
+  const safeImg = escapeHtmlAttr(FIXED_OG_IMAGE_URL);
 
   let out = html;
   out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`);
@@ -1729,12 +1744,14 @@ function injectShareMetaIntoHtml(
   };
 
   replaceOrInsertMeta('name', 'description', safeDesc);
+  replaceOrInsertMeta('property', 'og:type', 'website');
+  replaceOrInsertMeta('property', 'og:url', safeUrl);
   replaceOrInsertMeta('property', 'og:title', safeTitle);
   replaceOrInsertMeta('property', 'og:description', safeDesc);
   replaceOrInsertMeta('property', 'og:image', safeImg);
   replaceOrInsertMeta('property', 'og:image:width', '1200');
   replaceOrInsertMeta('property', 'og:image:height', '630');
-  replaceOrInsertMeta('property', 'og:type', 'website');
+  replaceOrInsertMeta('property', 'og:image:type', 'image/jpeg');
   replaceOrInsertMeta('name', 'twitter:card', 'summary_large_image');
   replaceOrInsertMeta('name', 'twitter:title', safeTitle);
   replaceOrInsertMeta('name', 'twitter:description', safeDesc);
@@ -1759,37 +1776,17 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  const handleServeShareImage = async (_req: Request, res: Response) => {
-    const cfg = await getLiveSharePreviewConfig();
-    if (cfg.shareImageUrl) {
-      const dataMatch = cfg.shareImageUrl.match(
-        /^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=\s]+)$/i
-      );
-      if (dataMatch) {
-        const mime = dataMatch[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : dataMatch[1].toLowerCase();
-        const imgBuf = Buffer.from(dataMatch[2].replace(/\s+/g, ''), 'base64');
-        res.setHeader('Content-Type', mime);
-        res.setHeader('Content-Length', String(imgBuf.length));
-        res.setHeader('Cache-Control', 'public, max-age=300');
-        res.send(imgBuf);
-        return;
-      }
-      if (/^https?:\/\//i.test(cfg.shareImageUrl)) {
-        res.redirect(302, cfg.shareImageUrl);
-        return;
-      }
-    }
-
+  const handleServeShareImage = (_req: Request, res: Response) => {
     const candidates = [
-      path.resolve(__dirname, 'public', 'share-preview-default.jpg'),
-      path.resolve(__dirname, 'dist', 'share-preview-default.jpg'),
+      path.resolve(__dirname, 'public', 'og-image.jpg'),
+      path.resolve(__dirname, 'dist', 'og-image.jpg'),
     ];
     for (const candidate of candidates) {
       if (fs.existsSync(candidate)) {
         const buf = fs.readFileSync(candidate);
         res.setHeader('Content-Type', 'image/jpeg');
         res.setHeader('Content-Length', String(buf.length));
-        res.setHeader('Cache-Control', 'public, max-age=300');
+        res.setHeader('Cache-Control', 'public, max-age=3600');
         res.send(buf);
         return;
       }
@@ -1797,6 +1794,7 @@ async function startServer() {
     res.status(404).send('Share preview image not found.');
   };
 
+  app.get('/og-image.jpg', handleServeShareImage);
   app.get('/api/share-image.jpg', handleServeShareImage);
   app.get('/api/share-image', handleServeShareImage);
 

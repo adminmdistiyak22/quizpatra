@@ -25,7 +25,12 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
-import { ADMIN_EMAIL, DEFAULT_APP_CONFIG, PLAN_DURATION_DAYS } from './constants/themes';
+import {
+  ADMIN_EMAIL,
+  DEFAULT_APP_CONFIG,
+  normalizeSharePreviewFields,
+  PLAN_DURATION_DAYS,
+} from './constants/themes';
 import {
   AppConfig,
   DailyStats,
@@ -245,7 +250,10 @@ export function subscribeAppConfig(
     doc(db, 'appConfig', 'public'),
     (snap) => {
       if (snap.exists()) {
-        onData({ ...DEFAULT_APP_CONFIG, ...(snap.data() as Partial<AppConfig>) });
+        onData({
+          ...DEFAULT_APP_CONFIG,
+          ...normalizeSharePreviewFields(snap.data() as Partial<AppConfig>),
+        });
       } else {
         onData(DEFAULT_APP_CONFIG);
       }
@@ -263,7 +271,7 @@ export async function saveAppConfig(config: AppConfig): Promise<void> {
     const sanitized: Record<string, unknown> = {
       siteName: (config.siteName || '').trim().slice(0, 60) || 'QuizPatra',
       siteLogoUrl: (config.siteLogoUrl || '').trim().slice(0, 200000),
-      shareImageUrl: (config.shareImageUrl || '').trim().slice(0, 350000),
+      shareImageUrl: '',
       shareTitle: (config.shareTitle || '').trim().slice(0, 140) || DEFAULT_APP_CONFIG.shareTitle,
       shareDescription:
         (config.shareDescription || '').trim().slice(0, 320) || DEFAULT_APP_CONFIG.shareDescription,
@@ -827,7 +835,10 @@ export async function fetchAppConfigOnce(): Promise<AppConfig> {
   try {
     const snap = await getDocFromServer(doc(db, 'appConfig', 'public'));
     if (snap.exists()) {
-      return { ...DEFAULT_APP_CONFIG, ...(snap.data() as Partial<AppConfig>) };
+      return {
+        ...DEFAULT_APP_CONFIG,
+        ...normalizeSharePreviewFields(snap.data() as Partial<AppConfig>),
+      };
     }
     return DEFAULT_APP_CONFIG;
   } catch (error) {

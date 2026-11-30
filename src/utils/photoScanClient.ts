@@ -40,7 +40,7 @@ export function incrementFreeAiScansToday(uid?: string | null): number {
   return next;
 }
 
-const DEFAULT_AI_TIMEOUT_MS = 45000;
+const DEFAULT_AI_TIMEOUT_MS = 65000;
 
 async function fetchJsonWithTimeout<T>(
   url: string,
@@ -56,6 +56,12 @@ async function fetchJsonWithTimeout<T>(
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ctype.includes('application/json')) {
+      throw new Error(
+        'Backend API server active nahi hai (Static hosting par AI features nahi chalte). Render par Web Service deploy karein aur GEMINI_API_KEY set karein.'
+      );
+    }
     const data = (await res.json().catch(() => ({}))) as T;
     return { res, data };
   } catch (err) {

@@ -261,6 +261,13 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
         window.clearTimeout(timer);
       }
 
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ctype.includes('application/json')) {
+        throw new Error(
+          'Backend API server active nahi hai (Static hosting par AI features nahi chalte). Render par Web Service deploy karein aur GEMINI_API_KEY set karein.'
+        );
+      }
+
       const data = (await res.json().catch(() => ({}))) as {
         paper?: BoardVviPaper;
         error?: string;

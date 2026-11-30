@@ -2,9 +2,32 @@ import { AppConfig, PaidPlanId, QuizQuestion, StudioSettings, ThemePreset, Topic
 
 export const ADMIN_EMAIL = 'adminmdistiyak22@gmail.com';
 
-export const DEFAULT_SHARE_TITLE = 'QuizPatra - Free MCQ Quiz, Notes & PDF Studio';
+export const DEFAULT_SHARE_TITLE = 'QuizPatra - Free Mock Test | SSC, Railway & All Exams';
 export const DEFAULT_SHARE_DESCRIPTION =
-  'Bihar Board & CBSE ke liye Free VVI Questions, MCQ Quiz Video aur Hindi PDF Studio. Bilkul Free.';
+  'SSC, Railway aur sabhi exams ke liye FREE mock test do. Latest pattern, instant result aur free me practice. Abhi test do!';
+export const FIXED_OG_IMAGE_URL = 'https://quizpatra.onrender.com/og-image.jpg';
+
+const LEGACY_SHARE_TITLES = new Set([
+  'QuizPatra - Free MCQ Quiz Video & PDF Studio',
+  'QuizPatra - Free MCQ Quiz, Notes & PDF Studio',
+]);
+
+const LEGACY_SHARE_DESCRIPTIONS = new Set([
+  'Teachers & Creators ke liye free MCQ Quiz Video (YouTube + Shorts) aur Hindi PDF Studio! Bihar Board & CBSE ke liye VVI Questions, Notes & PDF - Bilkul Free.',
+  'Bihar Board & CBSE ke liye Free VVI Questions, MCQ Quiz Video aur Hindi PDF Studio. Bilkul Free.',
+]);
+
+export function normalizeSharePreviewFields(raw: Partial<AppConfig>): Partial<AppConfig> {
+  const rawTitle = (raw.shareTitle || '').trim();
+  const rawDesc = (raw.shareDescription || '').trim();
+  return {
+    ...raw,
+    shareImageUrl: '',
+    shareTitle: !rawTitle || LEGACY_SHARE_TITLES.has(rawTitle) ? DEFAULT_SHARE_TITLE : rawTitle,
+    shareDescription:
+      !rawDesc || LEGACY_SHARE_DESCRIPTIONS.has(rawDesc) ? DEFAULT_SHARE_DESCRIPTION : rawDesc,
+  };
+}
 
 export const DEFAULT_APP_CONFIG: AppConfig = {
   siteName: 'QuizPatra',
