@@ -1,0 +1,6 @@
+{
+  "name": "QuizPatra",
+  "description": "Free MCQ Quiz Video, YouTube Shorts, Live Teaching Board & Hindi-Safe PDF Studio for Teachers and Creators.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

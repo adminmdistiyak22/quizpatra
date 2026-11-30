@@ -1,0 +1,1027 @@
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut as firebaseSignOut,
+  User,
+} from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocFromServer,
+  getDocs,
+  getFirestore,
+  increment,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import firebaseConfig from '../firebase-applet-config.json';
+import { ADMIN_EMAIL, DEFAULT_APP_CONFIG, PLAN_DURATION_DAYS } from './constants/themes';
+import {
+  AppConfig,
+  DailyStats,
+  DynamicPage,
+  PaidPlanId,
+  PaymentRequest,
+  PlanId,
+  QuizQuestion,
+  SavedQuiz,
+  StudioSettings,
+  SupportTicket,
+  UserProfile,
+} from './types';
+
+const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+export async function testConnection(): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+
+testConnection();
+
+export function isAdminUser(user: User | null): boolean {
+  return Boolean(user && user.email === ADMIN_EMAIL && user.emailVerified);
+}
+
+export function isPlanActive(profile: UserProfile | null, nowMs: number = Date.now()): boolean {
+  if (!profile) return false;
+  if (!profile.planId || profile.planId === 'free') return false;
+  const expiryMs = Number(profile.planExpiryMs);
+  if (!Number.isFinite(expiryMs) || expiryMs <= 0) return false;
+  return expiryMs > nowMs;
+}
+
+export function makeSafeId(prefix = 'id'): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+export function getTodayDateKey(): string {
+  const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+export async function signInWithGoogle(): Promise<User> {
+  const res = await signInWithPopup(auth, googleProvider);
+  return res.user;
+}
+
+export async function signOut(): Promise<void> {
+  await firebaseSignOut(auth);
+}
+
+export async function syncUserProfileOnLogin(
+  user: User
+): Promise<{ needsOnboarding: boolean }> {
+  if (!user.emailVerified) return { needsOnboarding: false };
+  const userPath = `users/${user.uid}`;
+  const userRef = doc(db, 'users', user.uid);
+  try {
+    const snap = await getDoc(userRef);
+    const googleName = (user.displayName || user.email?.split('@')[0] || 'Educator').slice(0, 120);
+    const photoURL = (user.photoURL || '').slice(0, 500);
+    const email = (user.email || '').slice(0, 180);
+
+    if (!snap.exists()) {
+      await setDoc(userRef, {
+        uid: user.uid,
+        email,
+        displayName: googleName,
+        photoURL,
+        profileCompleted: false,
+        planId: 'free',
+        planExpiryMs: 0,
+        createdAt: serverTimestamp(),
+        lastLoginAt: serverTimestamp(),
+      });
+      return { needsOnboarding: true };
+    } else {
+      const existing = snap.data() as Partial<UserProfile>;
+      await updateDoc(userRef, {
+        displayName: (existing.displayName || googleName).slice(0, 120),
+        photoURL,
+        lastLoginAt: serverTimestamp(),
+      });
+      return { needsOnboarding: !existing.profileCompleted };
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, userPath);
+  }
+}
+
+export async function saveUserBasicDetails(
+  userId: string,
+  details: {
+    displayName: string;
+    phone: string;
+    channelName: string;
+    role: string;
+  }
+): Promise<void> {
+  const path = `users/${userId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId), {
+      displayName: (details.displayName || 'Educator').trim().slice(0, 120) || 'Educator',
+      phone: details.phone.trim().slice(0, 25),
+      channelName: details.channelName.trim().slice(0, 100),
+      role: details.role.trim().slice(0, 40),
+      profileCompleted: true,
+      lastLoginAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUserPhone(userId: string, phone: string): Promise<void> {
+  const path = `users/${userId}`;
+  try {
+    await updateDoc(doc(db, 'users', userId), {
+      phone: phone.trim().slice(0, 25),
+      lastLoginAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function ensureInitialAppConfig(user: User | null): Promise<void> {
+  if (!isAdminUser(user)) return;
+  const path = 'appConfig/public';
+  try {
+    const ref = doc(db, 'appConfig', 'public');
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        ...DEFAULT_APP_CONFIG,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeAppConfig(
+  onData: (config: AppConfig) => void,
+  onErr?: (err: unknown) => void
+): () => void {
+  const path = 'appConfig/public';
+  return onSnapshot(
+    doc(db, 'appConfig', 'public'),
+    (snap) => {
+      if (snap.exists()) {
+        onData({ ...DEFAULT_APP_CONFIG, ...(snap.data() as Partial<AppConfig>) });
+      } else {
+        onData(DEFAULT_APP_CONFIG);
+      }
+    },
+    (error) => {
+      if (onErr) onErr(error);
+      else handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
+export async function saveAppConfig(config: AppConfig): Promise<void> {
+  const path = 'appConfig/public';
+  try {
+    const sanitized: Record<string, unknown> = {
+      siteName: (config.siteName || '').trim().slice(0, 60) || 'QuizPatra',
+      siteLogoUrl: (config.siteLogoUrl || '').trim().slice(0, 200000),
+      shareImageUrl: (config.shareImageUrl || '').trim().slice(0, 350000),
+      shareTitle: (config.shareTitle || '').trim().slice(0, 140) || DEFAULT_APP_CONFIG.shareTitle,
+      shareDescription:
+        (config.shareDescription || '').trim().slice(0, 320) || DEFAULT_APP_CONFIG.shareDescription,
+      plan1DayPrice: Math.max(1, Math.min(100000, Math.round(Number(config.plan1DayPrice) || 15))),
+      plan7DaysPrice: Math.max(1, Math.min(100000, Math.round(Number(config.plan7DaysPrice) || 79))),
+      plan1MonthPrice: Math.max(1, Math.min(100000, Math.round(Number(config.plan1MonthPrice) || 199))),
+      plan6MonthsPrice: Math.max(1, Math.min(100000, Math.round(Number(config.plan6MonthsPrice) || 999))),
+      plan1YearPrice: Math.max(1, Math.min(500000, Math.round(Number(config.plan1YearPrice) || 1799))),
+      upiId: (config.upiId || '').trim().slice(0, 120) || 'quizpatra@upi',
+      upiMerchantName: (config.upiMerchantName || '').trim().slice(0, 100) || 'QuizPatra Studio',
+      upiQrUrl: (config.upiQrUrl || '').slice(0, 350000),
+      watermarkText: (config.watermarkText || '').trim().slice(0, 60) || 'QuizPatra.in',
+      watermarkLogoUrl: (config.watermarkLogoUrl || '').slice(0, 200000),
+      watermarkOpacity: Math.max(2, Math.min(35, Number(config.watermarkOpacity) || 8)),
+      watermarkEnabled: Boolean(config.watermarkEnabled),
+      youtubeUrl: (config.youtubeUrl || '').trim().slice(0, 300),
+      facebookUrl: (config.facebookUrl || '').trim().slice(0, 300),
+      telegramUrl: (config.telegramUrl || '').trim().slice(0, 300),
+      instagramUrl: (config.instagramUrl || '').trim().slice(0, 300),
+      tutorialVideoUrl: (config.tutorialVideoUrl || '').trim().slice(0, 300),
+      supportEmail: (config.supportEmail || '').trim().slice(0, 150),
+      announcementText: (config.announcementText || '').trim().slice(0, 240),
+      aiPhotoScanEnabled: config.aiPhotoScanEnabled !== false,
+      notesStudioEnabled: config.notesStudioEnabled !== false,
+      aiPhotoProOnly: Boolean(config.aiPhotoProOnly),
+      aiPhotoFreeDailyLimit: Math.max(1, Math.min(100, Math.round(Number(config.aiPhotoFreeDailyLimit) || 5))),
+      notesPdfProOnly: Boolean(config.notesPdfProOnly),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(doc(db, 'appConfig', 'public'), sanitized);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeVisiblePages(onData: (pages: DynamicPage[]) => void): () => void {
+  const path = 'pages';
+  const q = query(collection(db, 'pages'), where('visible', '==', true));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as DynamicPage)
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeAllPages(onData: (pages: DynamicPage[]) => void): () => void {
+  const path = 'pages';
+  return onSnapshot(
+    collection(db, 'pages'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as DynamicPage)
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function upsertDynamicPage(
+  page: Omit<DynamicPage, 'createdAt' | 'updatedAt'>,
+  isNew: boolean
+): Promise<void> {
+  const safeId = page.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128) || makeSafeId('page');
+  const safeSlug =
+    page.slug
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 64) || 'custom-page';
+  const path = `pages/${safeId}`;
+  try {
+    const ref = doc(db, 'pages', safeId);
+    if (isNew) {
+      await setDoc(ref, {
+        id: safeId,
+        title: page.title.trim().slice(0, 80),
+        slug: safeSlug,
+        summary: (page.summary || '').trim().slice(0, 240),
+        content: page.content.trim().slice(0, 25000),
+        externalUrl: (page.externalUrl || '').trim().slice(0, 400),
+        visible: Boolean(page.visible),
+        order: Math.max(0, Math.min(1000, Number(page.order) || 0)),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const existingSnap = await getDoc(ref);
+      const createdAtVal = existingSnap.exists() ? existingSnap.data().createdAt : serverTimestamp();
+      await setDoc(ref, {
+        id: safeId,
+        title: page.title.trim().slice(0, 80),
+        slug: safeSlug,
+        summary: (page.summary || '').trim().slice(0, 240),
+        content: page.content.trim().slice(0, 25000),
+        externalUrl: (page.externalUrl || '').trim().slice(0, 400),
+        visible: Boolean(page.visible),
+        order: Math.max(0, Math.min(1000, Number(page.order) || 0)),
+        createdAt: createdAtVal,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteDynamicPage(pageId: string): Promise<void> {
+  const path = `pages/${pageId}`;
+  try {
+    await deleteDoc(doc(db, 'pages', pageId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeUserProfile(
+  uid: string,
+  onData: (profile: UserProfile | null) => void
+): () => void {
+  const path = `users/${uid}`;
+  return onSnapshot(
+    doc(db, 'users', uid),
+    (snap) => {
+      onData(snap.exists() ? (snap.data() as UserProfile) : null);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+  );
+}
+
+export function subscribeUserQuizzes(
+  uid: string,
+  onData: (quizzes: SavedQuiz[]) => void
+): () => void {
+  const path = `users/${uid}/quizzes`;
+  const q = query(collection(db, 'users', uid, 'quizzes'), orderBy('updatedAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as SavedQuiz));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function saveQuizToCloud(
+  uid: string,
+  quizId: string | null,
+  title: string,
+  questions: QuizQuestion[],
+  settings: StudioSettings
+): Promise<string> {
+  const safeId = quizId ? quizId.replace(/[^a-zA-Z0-9_-]/g, '') : makeSafeId('quiz');
+  const path = `users/${uid}/quizzes/${safeId}`;
+  try {
+    const cleanQuestions = questions.slice(0, 100).map((q, idx) => ({
+      id: (q.id || `q_${idx + 1}`).slice(0, 64),
+      question: q.question.slice(0, 800),
+      options: {
+        A: q.options.A.slice(0, 300),
+        B: q.options.B.slice(0, 300),
+        C: q.options.C.slice(0, 300),
+        D: q.options.D.slice(0, 300),
+      },
+      correctOption: q.correctOption,
+      explanation: (q.explanation || '').slice(0, 800),
+      ...(typeof q.customTimerSeconds === 'number' && q.customTimerSeconds >= 1
+        ? { customTimerSeconds: Math.min(300, Math.round(q.customTimerSeconds)) }
+        : {}),
+      ...(q.customTransition ? { customTransition: q.customTransition } : {}),
+    }));
+
+    const cleanSettings = {
+      ...settings,
+      quizTitle: settings.quizTitle.slice(0, 140),
+      subjectTag: settings.subjectTag.slice(0, 80),
+      channelName: settings.channelName.slice(0, 80),
+      channelFooter: settings.channelFooter.slice(0, 120),
+      channelLogoUrl: settings.channelLogoUrl.slice(0, 150000),
+      customBgUrl: settings.customBgUrl.slice(0, 250000),
+    };
+
+    const ref = doc(db, 'users', uid, 'quizzes', safeId);
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        title: (title || 'Untitled Quiz').trim().slice(0, 140),
+        questions: cleanQuestions,
+        settings: cleanSettings,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeId,
+        ownerId: uid,
+        title: (title || 'Untitled Quiz').trim().slice(0, 140),
+        questions: cleanQuestions,
+        settings: cleanSettings,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return safeId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteQuizFromCloud(uid: string, quizId: string): Promise<void> {
+  const path = `users/${uid}/quizzes/${quizId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'quizzes', quizId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeUserPayments(
+  uid: string,
+  onData: (payments: PaymentRequest[]) => void
+): () => void {
+  const path = 'paymentRequests';
+  const q = query(collection(db, 'paymentRequests'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as PaymentRequest)
+        .sort((a, b) => getTimeMs(b.createdAt) - getTimeMs(a.createdAt));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function submitPaymentRequest(params: {
+  user: User;
+  phone: string;
+  planId: PaidPlanId;
+  planLabel: string;
+  amount: number;
+  utrNumber: string;
+}): Promise<void> {
+  const requestId = makeSafeId('pay');
+  const path = `paymentRequests/${requestId}`;
+  const cleanUtr = params.utrNumber.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40);
+  try {
+    await setDoc(doc(db, 'paymentRequests', requestId), {
+      id: requestId,
+      userId: params.user.uid,
+      userEmail: (params.user.email || '').slice(0, 180),
+      userName: (params.user.displayName || 'Educator').slice(0, 120),
+      phone: params.phone.trim().slice(0, 25),
+      planId: params.planId,
+      planLabel: params.planLabel.slice(0, 60),
+      amount: Number(params.amount),
+      utrNumber: cleanUtr,
+      status: 'pending',
+      adminNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeAllPayments(onData: (payments: PaymentRequest[]) => void): () => void {
+  const path = 'paymentRequests';
+  return onSnapshot(
+    collection(db, 'paymentRequests'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as PaymentRequest)
+        .sort((a, b) => getTimeMs(b.createdAt) - getTimeMs(a.createdAt));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function approvePaymentRequest(
+  req: PaymentRequest,
+  adminNote = 'Verified & Activated'
+): Promise<number> {
+  const path = `paymentRequests/${req.id}`;
+  try {
+    const userRef = doc(db, 'users', req.userId);
+    const userSnap = await getDoc(userRef);
+    const durationDays = PLAN_DURATION_DAYS[req.planId] || 1;
+    const durationMs = durationDays * 24 * 60 * 60 * 1000;
+    const rawExpiry =
+      userSnap.exists() && typeof userSnap.data().planExpiryMs === 'number'
+        ? userSnap.data().planExpiryMs
+        : 0;
+    const currentExpiry = Number.isFinite(rawExpiry) ? rawExpiry : 0;
+    const baseTime = Math.max(Date.now(), currentExpiry);
+    const newExpiryMs = baseTime + durationMs;
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'paymentRequests', req.id), {
+      status: 'approved',
+      adminNote: adminNote.slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+    if (userSnap.exists()) {
+      batch.update(userRef, {
+        planId: req.planId,
+        planExpiryMs: newExpiryMs,
+        lastLoginAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return newExpiryMs;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function rejectPaymentRequest(
+  req: PaymentRequest,
+  adminNote = 'UTR not matched in UPI statement'
+): Promise<void> {
+  const path = `paymentRequests/${req.id}`;
+  try {
+    await updateDoc(doc(db, 'paymentRequests', req.id), {
+      status: 'rejected',
+      adminNote: adminNote.slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeAllUsers(onData: (users: UserProfile[]) => void): () => void {
+  const path = 'users';
+  return onSnapshot(
+    collection(db, 'users'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as UserProfile)
+        .sort((a, b) => getTimeMs(b.lastLoginAt) - getTimeMs(a.lastLoginAt));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function updateUserPlanManual(
+  userId: string,
+  planId: PlanId,
+  customDays?: number
+): Promise<number> {
+  const path = `users/${userId}`;
+  try {
+    let planExpiryMs = 0;
+    if (planId !== 'free') {
+      const days = customDays ?? PLAN_DURATION_DAYS[planId];
+      planExpiryMs = Date.now() + days * 24 * 60 * 60 * 1000;
+    }
+    await updateDoc(doc(db, 'users', userId), {
+      planId,
+      planExpiryMs,
+      lastLoginAt: serverTimestamp(),
+    });
+    return planExpiryMs;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeUserTickets(
+  uid: string,
+  onData: (tickets: SupportTicket[]) => void
+): () => void {
+  const path = 'supportTickets';
+  const q = query(collection(db, 'supportTickets'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as SupportTicket)
+        .sort((a, b) => getTimeMs(b.createdAt) - getTimeMs(a.createdAt));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createSupportTicket(params: {
+  user: User;
+  subject: string;
+  message: string;
+}): Promise<void> {
+  const ticketId = makeSafeId('tkt');
+  const path = `supportTickets/${ticketId}`;
+  try {
+    await setDoc(doc(db, 'supportTickets', ticketId), {
+      id: ticketId,
+      userId: params.user.uid,
+      userEmail: (params.user.email || '').slice(0, 180),
+      userName: (params.user.displayName || 'Educator').slice(0, 120),
+      subject: params.subject.trim().slice(0, 140),
+      message: params.message.trim().slice(0, 2000),
+      status: 'open',
+      adminReply: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeAllTickets(onData: (tickets: SupportTicket[]) => void): () => void {
+  const path = 'supportTickets';
+  return onSnapshot(
+    collection(db, 'supportTickets'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as SupportTicket)
+        .sort((a, b) => getTimeMs(b.createdAt) - getTimeMs(a.createdAt));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function updateSupportTicket(
+  ticketId: string,
+  status: 'open' | 'resolved',
+  adminReply: string
+): Promise<void> {
+  const path = `supportTickets/${ticketId}`;
+  try {
+    await updateDoc(doc(db, 'supportTickets', ticketId), {
+      status,
+      adminReply: adminReply.trim().slice(0, 1000),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSupportTicket(ticketId: string): Promise<void> {
+  const path = `supportTickets/${ticketId}`;
+  try {
+    await deleteDoc(doc(db, 'supportTickets', ticketId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeDailyStats(onData: (stats: DailyStats[]) => void): () => void {
+  const path = 'dailyStats';
+  return onSnapshot(
+    collection(db, 'dailyStats'),
+    (snap) => {
+      const list = snap.docs
+        .map((d) => d.data() as DailyStats)
+        .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function trackDailyMetric(field: 'visits' | 'exports' | 'shares'): Promise<void> {
+  const current = auth.currentUser;
+  if (!current || !current.emailVerified) return;
+  const dateKey = getTodayDateKey();
+  const ref = doc(db, 'dailyStats', dateKey);
+  try {
+    await updateDoc(ref, {
+      [field]: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err: unknown) {
+    const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code: string }).code) : '';
+    if (code === 'not-found') {
+      try {
+        await setDoc(ref, {
+          dateKey,
+          visits: field === 'visits' ? 1 : 0,
+          exports: field === 'exports' ? 1 : 0,
+          shares: field === 'shares' ? 1 : 0,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (createErr) {
+        console.warn('Metric create skipped:', createErr);
+      }
+    }
+  }
+}
+
+export async function fetchAllStatsOnce(): Promise<DailyStats[]> {
+  const path = 'dailyStats';
+  try {
+    const snap = await getDocs(collection(db, 'dailyStats'));
+    return snap.docs
+      .map((d) => d.data() as DailyStats)
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAllUsersOnce(): Promise<UserProfile[]> {
+  const path = 'users';
+  try {
+    const snap = await getDocs(collection(db, 'users'));
+    return snap.docs
+      .map((d) => d.data() as UserProfile)
+      .sort((a, b) => getTimeMs(b.lastLoginAt) - getTimeMs(a.lastLoginAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAllPaymentsOnce(): Promise<PaymentRequest[]> {
+  const path = 'paymentRequests';
+  try {
+    const snap = await getDocs(collection(db, 'paymentRequests'));
+    return snap.docs
+      .map((d) => d.data() as PaymentRequest)
+      .sort((a, b) => getTimeMs(b.createdAt) - getTimeMs(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAppConfigOnce(): Promise<AppConfig> {
+  const path = 'appConfig/public';
+  try {
+    const snap = await getDocFromServer(doc(db, 'appConfig', 'public'));
+    if (snap.exists()) {
+      return { ...DEFAULT_APP_CONFIG, ...(snap.data() as Partial<AppConfig>) };
+    }
+    return DEFAULT_APP_CONFIG;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function fetchAllPagesOnce(): Promise<DynamicPage[]> {
+  const path = 'pages';
+  try {
+    const snap = await getDocs(collection(db, 'pages'));
+    return snap.docs
+      .map((d) => d.data() as DynamicPage)
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchAllTicketsOnce(): Promise<SupportTicket[]> {
+  const path = 'supportTickets';
+  try {
+    const snap = await getDocs(collection(db, 'supportTickets'));
+    return snap.docs
+      .map((d) => d.data() as SupportTicket)
+      .sort((a, b) => getTimeMs(b.createdAt) - getTimeMs(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+// --- Admin Secondary Password Lock (PBKDF2-SHA256 in private /adminSecrets/credentials) ---
+
+const ADMIN_SECRET_ITERATIONS = 120000;
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.trim().toLowerCase();
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+function constantTimeEqualHex(a: string, b: string): boolean {
+  if (a.length !== b.length || a.length === 0) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function derivePbkdf2Hex(
+  password: string,
+  saltHex: string,
+  iterations: number
+): Promise<string> {
+  const enc = new TextEncoder();
+  const baseKey = await window.crypto.subtle.importKey(
+    'raw',
+    enc.encode(password),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const saltBytes = hexToBytes(saltHex);
+  const saltBuffer = saltBytes.buffer.slice(
+    saltBytes.byteOffset,
+    saltBytes.byteOffset + saltBytes.byteLength
+  ) as ArrayBuffer;
+  const derived = await window.crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBuffer,
+      iterations,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    256
+  );
+  return bytesToHex(new Uint8Array(derived));
+}
+
+export async function hasAdminPasswordConfigured(): Promise<boolean> {
+  if (!isAdminUser(auth.currentUser)) return false;
+  const path = 'adminSecrets/credentials';
+  try {
+    const snap = await getDocFromServer(doc(db, 'adminSecrets', 'credentials'));
+    return snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveAdminPassword(password: string): Promise<void> {
+  if (!isAdminUser(auth.currentUser)) {
+    throw new Error('Verified Admin Google account required.');
+  }
+  if (password.length < 6 || password.length > 128) {
+    throw new Error('Password 6 se 128 characters ke beech hona chahiye.');
+  }
+  const path = 'adminSecrets/credentials';
+  try {
+    const saltBytes = new Uint8Array(16);
+    window.crypto.getRandomValues(saltBytes);
+    const saltHex = bytesToHex(saltBytes);
+    const hashHex = await derivePbkdf2Hex(password, saltHex, ADMIN_SECRET_ITERATIONS);
+
+    const ref = doc(db, 'adminSecrets', 'credentials');
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        saltHex,
+        hashHex,
+        iterations: ADMIN_SECRET_ITERATIONS,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        adminEmail: ADMIN_EMAIL,
+        saltHex,
+        hashHex,
+        iterations: ADMIN_SECRET_ITERATIONS,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function verifyAdminCredentials(
+  emailInput: string,
+  passwordInput: string
+): Promise<{ ok: boolean; reason?: string }> {
+  if (!isAdminUser(auth.currentUser)) {
+    return { ok: false, reason: 'Pehle Admin Gmail se Google Sign In verify karein.' };
+  }
+  if (emailInput.trim().toLowerCase() !== ADMIN_EMAIL.toLowerCase()) {
+    return { ok: false, reason: 'Admin Gmail ID galat hai.' };
+  }
+  if (!passwordInput) {
+    return { ok: false, reason: 'Kripya apna Admin Password darj karein.' };
+  }
+
+  const path = 'adminSecrets/credentials';
+  try {
+    const snap = await getDocFromServer(doc(db, 'adminSecrets', 'credentials'));
+    if (!snap.exists()) {
+      return { ok: false, reason: 'Admin password abhi set nahi hai.' };
+    }
+    const data = snap.data() as {
+      adminEmail: string;
+      saltHex: string;
+      hashHex: string;
+      iterations: number;
+    };
+    const candidateHex = await derivePbkdf2Hex(
+      passwordInput,
+      data.saltHex,
+      data.iterations || ADMIN_SECRET_ITERATIONS
+    );
+    if (!constantTimeEqualHex(candidateHex, data.hashHex)) {
+      return { ok: false, reason: 'Admin Gmail ID ya Password galat hai.' };
+    }
+    return { ok: true };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export function getTimeMs(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'number') return ts;
+  if (typeof ts === 'object' && ts !== null && 'toMillis' in ts && typeof (ts as { toMillis: () => number }).toMillis === 'function') {
+    return (ts as { toMillis: () => number }).toMillis();
+  }
+  return 0;
+}
+
+export function formatDateTime(ts: unknown): string {
+  const ms = getTimeMs(ts);
+  if (!ms) return '—';
+  return new Date(ms).toLocaleString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}

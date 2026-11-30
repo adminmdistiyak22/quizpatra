@@ -1,0 +1,2007 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  CreditCard,
+  Crop,
+  Crown,
+  Eye,
+  EyeOff,
+  FilePlus2,
+  FileText,
+  Image as ImageIcon,
+  LayoutGrid,
+  Lock,
+  Pencil,
+  RefreshCw,
+  Save,
+  Search,
+  Share2,
+  SlidersHorizontal,
+  Trash2,
+  Upload,
+  XCircle,
+} from 'lucide-react';
+import {
+  DEFAULT_SHARE_DESCRIPTION,
+  DEFAULT_SHARE_TITLE,
+  PLAN_META,
+} from '../constants/themes';
+import {
+  approvePaymentRequest,
+  deleteDynamicPage,
+  deleteSupportTicket,
+  fetchAllPagesOnce,
+  fetchAllPaymentsOnce,
+  fetchAllStatsOnce,
+  fetchAllTicketsOnce,
+  fetchAllUsersOnce,
+  fetchAppConfigOnce,
+  formatDateTime,
+  getTodayDateKey,
+  isPlanActive,
+  makeSafeId,
+  rejectPaymentRequest,
+  saveAppConfig,
+  subscribeAllPages,
+  subscribeAllPayments,
+  subscribeAllTickets,
+  subscribeAllUsers,
+  subscribeDailyStats,
+  updateSupportTicket,
+  updateUserPlanManual,
+  upsertDynamicPage,
+} from '../firebase';
+import { useExpiryClock } from '../hooks/useExpiryClock';
+import {
+  AppConfig,
+  DailyStats,
+  DynamicPage,
+  PaidPlanId,
+  PaymentRequest,
+  PlanId,
+  SupportTicket,
+  UserProfile,
+} from '../types';
+import { compressImageDataUrl } from '../utils/canvasRenderer';
+import { CropModalMode, ImageCropAdjustModal } from './ImageCropAdjustModal';
+
+interface AdminDashboardProps {
+  appConfig: AppConfig;
+  onBack: () => void;
+  onLockAdmin: () => void;
+  onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
+}
+
+type AdminTab = 'overview' | 'users' | 'payments' | 'pages' | 'settings';
+
+const SECTION_ORDER: AdminTab[] = ['overview', 'users', 'payments', 'pages', 'settings'];
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  appConfig,
+  onBack,
+  onLockAdmin,
+  onNotify,
+}) => {
+  const [tab, setTab] = useState<AdminTab>('overview');
+  const [users, setUsers] = useState<UserProfile[]>([]);
+  const [payments, setPayments] = useState<PaymentRequest[]>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [pages, setPages] = useState<DynamicPage[]>([]);
+  const [stats, setStats] = useState<DailyStats[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [quickProEmail, setQuickProEmail] = useState('');
+  const [quickProPlan, setQuickProPlan] = useState<PlanId>('1month');
+  const [applyingQuickPro, setApplyingQuickPro] = useState(false);
+
+  // Horizontal scroll refs
+  const sectionsTrackRef = useRef<HTMLDivElement | null>(null);
+  const sectionRefs = useRef<Record<AdminTab, HTMLElement | null>>({
+    overview: null,
+    users: null,
+    payments: null,
+    pages: null,
+    settings: null,
+  });
+
+  // Refresh state per section (includes minimum visual spin so user sees clear spin feedback)
+  const [refreshingSection, setRefreshingSection] = useState<AdminTab | null>(null);
+  const [refreshedAtMap, setRefreshedAtMap] = useState<Partial<Record<AdminTab, string>>>({});
+
+  // Editable config form
+  const [draftConfig, setDraftConfigState] = useState<AppConfig>(appConfig);
+  const [dirtyConfig, setDirtyConfig] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const siteLogoInputRef = useRef<HTMLInputElement | null>(null);
+  const shareImageInputRef = useRef<HTMLInputElement | null>(null);
+  const qrInputRef = useRef<HTMLInputElement | null>(null);
+  const wmLogoInputRef = useRef<HTMLInputElement | null>(null);
+  const rawUploadsRef = useRef<{ logo?: string; share?: string }>({});
+  const [cropModal, setCropModal] = useState<{
+    mode: CropModalMode;
+    imageSrc: string;
+  } | null>(null);
+
+  const setDraftConfig: React.Dispatch<React.SetStateAction<AppConfig>> = (updater) => {
+    setDirtyConfig(true);
+    setDraftConfigState(updater);
+  };
+
+  // Page form
+  const [editingPageId, setEditingPageId] = useState<string | null>(null);
+  const [pageTitle, setPageTitle] = useState('');
+  const [pageSlug, setPageSlug] = useState('');
+  const [pageSummary, setPageSummary] = useState('');
+  const [pageContent, setPageContent] = useState('');
+  const [pageExternalUrl, setPageExternalUrl] = useState('');
+  const [pageVisible, setPageVisible] = useState(true);
+  const [pageOrder, setPageOrder] = useState(1);
+  const [savingPage, setSavingPage] = useState(false);
+
+  // Support ticket reply map
+  const [replyMap, setReplyMap] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (!dirtyConfig) {
+      setDraftConfigState(appConfig);
+    }
+  }, [appConfig, dirtyConfig]);
+
+  useEffect(() => {
+    const unsubs = [
+      subscribeAllUsers(setUsers),
+      subscribeAllPayments(setPayments),
+      subscribeAllTickets(setTickets),
+      subscribeAllPages(setPages),
+      subscribeDailyStats(setStats),
+    ];
+    return () => unsubs.forEach((u) => u());
+  }, []);
+
+  const scrollToSection = (target: AdminTab) => {
+    setTab(target);
+    const track = sectionsTrackRef.current;
+    const el = sectionRefs.current[target];
+    if (track && el) {
+      track.scrollTo({ left: el.offsetLeft, behavior: 'smooth' });
+    }
+  };
+
+  const handleTrackScroll = () => {
+    const track = sectionsTrackRef.current;
+    if (!track) return;
+    const scrollLeft = track.scrollLeft;
+    let closest: AdminTab = SECTION_ORDER[0];
+    let minDiff = Infinity;
+    for (const key of SECTION_ORDER) {
+      const el = sectionRefs.current[key];
+      if (!el) continue;
+      const diff = Math.abs(el.offsetLeft - scrollLeft);
+      if (diff < minDiff) {
+        minDiff = diff;
+        closest = key;
+      }
+    }
+    if (closest !== tab) {
+      setTab(closest);
+    }
+  };
+
+  const handleRefreshSection = async (sectionId: AdminTab) => {
+    if (refreshingSection) return;
+    setRefreshingSection(sectionId);
+    const minSpinDelay = new Promise((resolve) => window.setTimeout(resolve, 750));
+    try {
+      const fetchWork = async () => {
+        if (sectionId === 'overview') {
+          const [freshStats, freshUsers, freshPayments, freshTickets] = await Promise.all([
+            fetchAllStatsOnce(),
+            fetchAllUsersOnce(),
+            fetchAllPaymentsOnce(),
+            fetchAllTicketsOnce(),
+          ]);
+          setStats(freshStats);
+          setUsers(freshUsers);
+          setPayments(freshPayments);
+          setTickets(freshTickets);
+        } else if (sectionId === 'users') {
+          const freshUsers = await fetchAllUsersOnce();
+          setUsers(freshUsers);
+        } else if (sectionId === 'payments') {
+          const freshPayments = await fetchAllPaymentsOnce();
+          setPayments(freshPayments);
+        } else if (sectionId === 'pages') {
+          const [freshPages, freshTickets, freshConfig] = await Promise.all([
+            fetchAllPagesOnce(),
+            fetchAllTicketsOnce(),
+            fetchAppConfigOnce(),
+          ]);
+          setPages(freshPages);
+          setTickets(freshTickets);
+          if (!dirtyConfig) {
+            setDraftConfigState(freshConfig);
+          }
+        } else if (sectionId === 'settings') {
+          const freshConfig = await fetchAppConfigOnce();
+          setDirtyConfig(false);
+          setDraftConfigState(freshConfig);
+        }
+      };
+
+      await Promise.all([fetchWork(), minSpinDelay]);
+      const timeLabel = new Date().toLocaleTimeString('en-IN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      });
+      setRefreshedAtMap((prev) => ({ ...prev, [sectionId]: timeLabel }));
+      onNotify('success', 'Data refresh ho gaya!');
+    } catch {
+      await minSpinDelay;
+      onNotify('error', 'Refresh karne me problem aayi.');
+    } finally {
+      setRefreshingSection(null);
+    }
+  };
+
+  const activeSectionBusy = refreshingSection === tab;
+  const activeSectionRefreshedAt = refreshedAtMap[tab];
+
+  const todayKey = getTodayDateKey();
+  const todayStats = stats.find((s) => s.dateKey === todayKey) || {
+    dateKey: todayKey,
+    visits: 0,
+    exports: 0,
+    shares: 0,
+  };
+
+  const totals = useMemo(() => {
+    return stats.reduce(
+      (acc, s) => ({
+        visits: acc.visits + (s.visits || 0),
+        exports: acc.exports + (s.exports || 0),
+        shares: acc.shares + (s.shares || 0),
+      }),
+      { visits: 0, exports: 0, shares: 0 }
+    );
+  }, [stats]);
+
+  const userExpiries = useMemo(() => users.map((u) => u.planExpiryMs), [users]);
+  const nowMs = useExpiryClock(userExpiries);
+
+  const activeProUsers = useMemo(
+    () => users.filter((u) => isPlanActive(u, nowMs)),
+    [users, nowMs]
+  );
+
+  const pendingPayments = useMemo(
+    () => payments.filter((p) => p.status === 'pending'),
+    [payments]
+  );
+
+  const openTickets = useMemo(
+    () => tickets.filter((t) => t.status === 'open'),
+    [tickets]
+  );
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return users;
+    return users.filter(
+      (u) =>
+        u.email.toLowerCase().includes(q) ||
+        u.displayName.toLowerCase().includes(q) ||
+        (u.phone || '').includes(q)
+    );
+  }, [users, userSearch]);
+
+  const handleApprove = async (req: PaymentRequest) => {
+    try {
+      const expiryMs = await approvePaymentRequest(req);
+      onNotify(
+        'success',
+        `${req.userEmail} ka ${req.planLabel} approve & active ho gaya! (Expires: ${formatDateTime(expiryMs)})`
+      );
+    } catch {
+      onNotify('error', 'Approve karne me error aaya.');
+    }
+  };
+
+  const handleReject = async (req: PaymentRequest) => {
+    try {
+      await rejectPaymentRequest(req);
+      onNotify('info', `${req.userEmail} ki payment request reject kar di gayi.`);
+    } catch {
+      onNotify('error', 'Reject karne me error aaya.');
+    }
+  };
+
+  const handleManualPlanChange = async (userId: string, planId: PlanId) => {
+    try {
+      const expiryMs = await updateUserPlanManual(userId, planId);
+      onNotify(
+        'success',
+        planId === 'free'
+          ? 'User plan Free par set ho gaya.'
+          : `User plan update ho gaya (${planId}) · Expires: ${formatDateTime(expiryMs)}`
+      );
+    } catch {
+      onNotify('error', 'Plan update failed.');
+    }
+  };
+
+  const handleQuickAssignProPlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetEmail = quickProEmail.trim().toLowerCase();
+    if (!targetEmail) {
+      onNotify('error', 'Kripya user ka Gmail ID darj karein ya select karein.');
+      return;
+    }
+    const matched = users.find((u) => u.email.toLowerCase() === targetEmail);
+    if (!matched) {
+      onNotify(
+        'error',
+        'Is Gmail se koi registered user nahi mila. Pehle user ko Google Sign In karne bolein.'
+      );
+      return;
+    }
+    setApplyingQuickPro(true);
+    try {
+      const expiryMs = await updateUserPlanManual(matched.uid, quickProPlan);
+      onNotify(
+        'success',
+        quickProPlan === 'free'
+          ? `${matched.email} ka Pro plan revoke kar diya gaya.`
+          : `${matched.email} par ${quickProPlan.toUpperCase()} plan activate ho gaya! (Expires: ${formatDateTime(expiryMs)})`
+      );
+      setQuickProEmail('');
+    } catch {
+      onNotify('error', 'Plan assign karne me problem aayi.');
+    } finally {
+      setApplyingQuickPro(false);
+    }
+  };
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingConfig(true);
+    try {
+      await saveAppConfig(draftConfig);
+      fetch('/api/share-preview-refresh', { method: 'POST' }).catch(() => {});
+      setDirtyConfig(false);
+      onNotify('success', 'Settings, Branding, Share Preview & Links live update ho gaye!');
+    } catch {
+      onNotify('error', 'Settings save karne me problem aayi.');
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleQrUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageDataUrl(file, 720, 260000);
+      setDraftConfig((c) => ({ ...c, upiQrUrl: dataUrl }));
+      onNotify('info', 'UPI QR image ready — save dabakar live karein.');
+    } catch {
+      onNotify('error', 'QR upload failed.');
+    }
+    e.target.value = '';
+  };
+
+  const readFileAsDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Failed to read image'));
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsDataURL(file);
+    });
+
+  const handleSiteLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const rawDataUrl = await readFileAsDataUrl(file);
+      rawUploadsRef.current.logo = rawDataUrl;
+      setCropModal({ mode: 'logo', imageSrc: rawDataUrl });
+    } catch {
+      onNotify('error', 'Website logo upload failed.');
+    }
+    e.target.value = '';
+  };
+
+  const handleShareImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const rawDataUrl = await readFileAsDataUrl(file);
+      rawUploadsRef.current.share = rawDataUrl;
+      setCropModal({ mode: 'share', imageSrc: rawDataUrl });
+    } catch {
+      onNotify('error', 'Share Photo upload failed.');
+    }
+    e.target.value = '';
+  };
+
+  const openAdjustModal = (mode: CropModalMode) => {
+    const src =
+      mode === 'logo'
+        ? rawUploadsRef.current.logo || draftConfig.siteLogoUrl || ''
+        : rawUploadsRef.current.share || draftConfig.shareImageUrl || '';
+    if (!src) return;
+    setCropModal({ mode, imageSrc: src });
+  };
+
+  const handleWmLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageDataUrl(file, 320, 140000);
+      setDraftConfig((c) => ({ ...c, watermarkLogoUrl: dataUrl }));
+      onNotify('info', 'Watermark logo ready — save dabakar live karein.');
+    } catch {
+      onNotify('error', 'Logo upload failed.');
+    }
+    e.target.value = '';
+  };
+
+  const resetPageForm = () => {
+    setEditingPageId(null);
+    setPageTitle('');
+    setPageSlug('');
+    setPageSummary('');
+    setPageContent('');
+    setPageExternalUrl('');
+    setPageVisible(true);
+    setPageOrder(pages.length + 1);
+  };
+
+  const startEditPage = (p: DynamicPage) => {
+    setEditingPageId(p.id);
+    setPageTitle(p.title);
+    setPageSlug(p.slug);
+    setPageSummary(p.summary || '');
+    setPageContent(p.content);
+    setPageExternalUrl(p.externalUrl || '');
+    setPageVisible(p.visible);
+    setPageOrder(p.order);
+  };
+
+  const handleSavePage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pageTitle.trim() || !pageContent.trim()) {
+      onNotify('error', 'Page title aur content dono bharna zaroori hai.');
+      return;
+    }
+    setSavingPage(true);
+    try {
+      const id = editingPageId || makeSafeId('page');
+      const autoSlug =
+        (pageSlug || pageTitle)
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') || 'page';
+      await upsertDynamicPage(
+        {
+          id,
+          title: pageTitle,
+          slug: autoSlug,
+          summary: pageSummary,
+          content: pageContent,
+          externalUrl: pageExternalUrl,
+          visible: pageVisible,
+          order: pageOrder,
+        },
+        !editingPageId
+      );
+      resetPageForm();
+      onNotify('success', 'Page live publish ho gaya!');
+    } catch {
+      onNotify('error', 'Page save karne me error aaya.');
+    } finally {
+      setSavingPage(false);
+    }
+  };
+
+  const handleTogglePageVisibility = async (p: DynamicPage) => {
+    try {
+      await upsertDynamicPage({ ...p, visible: !p.visible }, false);
+      onNotify('info', `Page "${p.title}" ab ${!p.visible ? 'Visible' : 'Hidden'} hai.`);
+    } catch {
+      onNotify('error', 'Visibility update failed.');
+    }
+  };
+
+  const handleDeletePage = async (id: string) => {
+    try {
+      await deleteDynamicPage(id);
+      if (editingPageId === id) resetPageForm();
+      onNotify('info', 'Page delete ho gaya.');
+    } catch {
+      onNotify('error', 'Page delete failed.');
+    }
+  };
+
+  const siteName = (appConfig.siteName || '').trim() || 'QuizPatra';
+  const siteLogoUrl = (appConfig.siteLogoUrl || '').trim();
+
+  const navTabs: {
+    id: AdminTab;
+    label: string;
+    heading: string;
+    icon: React.ReactNode;
+    badge?: number;
+  }[] = [
+    {
+      id: 'overview',
+      label: 'Dashboard',
+      heading: 'Dashboard',
+      icon: <LayoutGrid className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'users',
+      label: 'Account',
+      heading: 'Account',
+      icon: <Crown className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'payments',
+      label: 'Payment',
+      heading: 'Payment',
+      icon: <CreditCard className="w-4 h-4 shrink-0" />,
+      badge: pendingPayments.length,
+    },
+    {
+      id: 'pages',
+      label: 'Pages & Support',
+      heading: 'Pages & Support',
+      icon: <FileText className="w-4 h-4 shrink-0" />,
+      badge: openTickets.length,
+    },
+    {
+      id: 'settings',
+      label: 'Settings',
+      heading: 'Settings',
+      icon: <SlidersHorizontal className="w-4 h-4 shrink-0" />,
+    },
+  ];
+
+  const activeTabMeta = navTabs.find((t) => t.id === tab) || navTabs[0];
+
+  return (
+    <div className="min-h-screen bg-[#0B1120] text-slate-100">
+      {/* Top Dark Header + Horizontal Tab Strip */}
+      <div className="bg-[#090E1A] border-b border-slate-800/90">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-5 pb-4 space-y-5">
+          {/* Brand Logo + Title + Compact Controls */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              {siteLogoUrl ? (
+                <div className="w-10 h-10 rounded-lg bg-[#0F172A] border border-slate-800 flex items-center justify-center overflow-hidden shrink-0">
+                  <img
+                    src={siteLogoUrl}
+                    alt={siteName}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="w-10 h-10 rounded-lg bg-[#064E4B] border border-teal-500/30 flex flex-col items-center justify-center shrink-0 shadow-inner">
+                  <svg
+                    viewBox="0 0 36 36"
+                    className="w-7 h-7"
+                    fill="none"
+                    xmlns="http://www.w3.org/2000/svg"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M7 9.5C7 8.4 7.9 7.5 9 7.5H16.5V23.5H9C7.9 23.5 7 22.6 7 21.5V9.5Z"
+                      stroke="#5EEAD4"
+                      strokeWidth="2"
+                      strokeLinejoin="round"
+                    />
+                    <path d="M10.5 12H14M10.5 15.5H14M10.5 19H13.5" stroke="#5EEAD4" strokeWidth="1.8" strokeLinecap="round" />
+                    <path
+                      d="M21 12.2C21 10.3 22.6 9 24.6 9C26.7 9 28 10.3 28 12.1C28 13.7 26.9 14.5 25.6 15.3C24.7 15.8 24.4 16.3 24.4 17.5V18"
+                      stroke="#F97316"
+                      strokeWidth="2.6"
+                      strokeLinecap="round"
+                    />
+                    <circle cx="24.4" cy="21.5" r="1.4" fill="#F97316" />
+                  </svg>
+                </div>
+              )}
+
+              <h1 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight truncate">
+                {siteName} Admin
+              </h1>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onBack}
+                title="Back to Website"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[#131C2E] hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white rounded-xl transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Site</span>
+              </button>
+              <button
+                type="button"
+                onClick={onLockAdmin}
+                title="Lock Admin"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[#131C2E] hover:bg-slate-800 border border-slate-800 text-amber-300 hover:text-amber-200 rounded-xl transition-colors"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Lock</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Horizontal Scrollable Single-Line Nav Tabs */}
+          <nav
+            aria-label="Admin sections"
+            className="flex items-center gap-3 overflow-x-auto pb-1 no-scrollbar"
+          >
+            {navTabs.map((t) => {
+              const isActive = tab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => scrollToSection(t.id)}
+                  className={`inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isActive
+                      ? 'bg-[#E11D48] text-white shadow-sm'
+                      : 'text-slate-200 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  <span className={isActive ? 'text-white' : 'text-slate-400'}>{t.icon}</span>
+                  <span>{t.label}</span>
+                  {typeof t.badge === 'number' && t.badge > 0 && (
+                    <span
+                      className={`px-1.5 py-0.5 text-[10px] font-bold rounded-full leading-none ${
+                        isActive ? 'bg-white/20 text-white' : 'bg-rose-500/20 text-rose-300'
+                      }`}
+                    >
+                      {t.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </div>
+
+      {/* Main Content Container */}
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+        {/* Active Section Heading + Spinning Refresh Button */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-baseline gap-3">
+            <h2 className="text-2xl font-extrabold text-white tracking-tight">
+              {activeTabMeta.heading}
+            </h2>
+            {activeSectionRefreshedAt && (
+              <span className="hidden sm:inline text-[11px] text-slate-400 font-mono-tabular">
+                Updated {activeSectionRefreshedAt}
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={activeSectionBusy}
+            onClick={() => handleRefreshSection(tab)}
+            title={
+              activeSectionRefreshedAt
+                ? `Last refreshed: ${activeSectionRefreshedAt}`
+                : 'Refresh data'
+            }
+            className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium bg-[#0F172A] hover:bg-[#162036] border border-slate-700/80 hover:border-slate-500 text-slate-100 rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-75"
+          >
+            <RefreshCw
+              className={`w-4 h-4 transition-transform ${
+                activeSectionBusy ? 'animate-spin text-rose-400' : 'text-slate-200'
+              }`}
+            />
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        {/* ALL SECTIONS IN ONE SINGLE HORIZONTAL LEFT-TO-RIGHT SCROLLABLE TRACK */}
+        <div
+          ref={sectionsTrackRef}
+          onScroll={handleTrackScroll}
+          className="flex flex-row flex-nowrap overflow-x-auto snap-x snap-mandatory gap-6 pb-4 scroll-smooth items-start"
+        >
+          {/* SECTION 1: DASHBOARD (ANALYTICS OVERVIEW) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.overview = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-5"
+          >
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
+              {[
+                { label: "Today's Visits", value: todayStats.visits },
+                { label: 'Total Visits', value: totals.visits },
+                { label: 'Total Accounts', value: users.length },
+                { label: 'Active Pro Plans', value: activeProUsers.length },
+                { label: 'Total Exports', value: totals.exports },
+                { label: 'Website Shares', value: totals.shares },
+              ].map((kpi) => (
+                <div
+                  key={kpi.label}
+                  className="p-4 sm:p-5 bg-[#131C2E] border border-slate-800/90 rounded-2xl space-y-2.5"
+                >
+                  <p className="text-xs sm:text-sm font-medium text-slate-400">{kpi.label}</p>
+                  <p className="text-2xl sm:text-3xl font-extrabold font-mono-tabular text-white">
+                    {kpi.value}
+                  </p>
+                </div>
+              ))}
+            </div>
+
+            <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-800/90">
+                <h3 className="text-base font-bold text-white">Daily Activity Log</h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs sm:text-sm">
+                  <thead className="bg-[#0B1220] text-slate-200 border-b border-slate-800/90">
+                    <tr>
+                      <th className="py-3 px-4 font-semibold">Date</th>
+                      <th className="py-3 px-4 font-semibold text-right">Daily Visits</th>
+                      <th className="py-3 px-4 font-semibold text-right">
+                        Video / PDF Exports
+                      </th>
+                      <th className="py-3 px-4 font-semibold text-right">Shares</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80 font-mono-tabular">
+                    {stats.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="py-10 px-4 text-center text-sm text-slate-400">
+                          Traffic data will appear here as signed-in users visit and export.
+                        </td>
+                      </tr>
+                    ) : (
+                      stats.slice(0, 14).map((s) => (
+                        <tr key={s.dateKey} className="hover:bg-white/[0.02]">
+                          <td className="py-3 px-4 text-white">{s.dateKey}</td>
+                          <td className="py-3 px-4 text-right text-slate-300">{s.visits}</td>
+                          <td className="py-3 px-4 text-right text-slate-300">{s.exports}</td>
+                          <td className="py-3 px-4 text-right text-slate-300">{s.shares}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          {/* SECTION 2: ACCOUNT (USERS & PLANS DIRECTORY) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.users = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-5"
+          >
+            <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-800/90 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    Registered Accounts ({users.length})
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Users sign in via Google Sign-In (passwords remain encrypted by Firebase Auth).
+                  </p>
+                </div>
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Search Gmail, name, phone..."
+                    className="w-full pl-8 pr-3 py-2 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white placeholder:text-slate-500"
+                  />
+                </div>
+              </div>
+
+              {/* Quick Add / Activate Pro Plan Bar */}
+              <form
+                onSubmit={handleQuickAssignProPlan}
+                className="px-5 py-3.5 bg-[#0B1220] border-b border-slate-800/90 flex flex-wrap items-end gap-3"
+              >
+                <div className="flex-1 min-w-[210px]">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Add / Activate Pro Plan (Registered Gmail)
+                  </label>
+                  <input
+                    type="email"
+                    list="registered-gmails-list"
+                    value={quickProEmail}
+                    onChange={(e) => setQuickProEmail(e.target.value)}
+                    placeholder="teacher@gmail.com type ya select karein..."
+                    className="w-full px-3 py-2 text-xs bg-[#131C2E] border border-slate-700 focus:border-rose-500 outline-none rounded-xl text-white placeholder:text-slate-500"
+                  />
+                  <datalist id="registered-gmails-list">
+                    {users.map((u) => (
+                      <option key={u.uid} value={u.email}>
+                        {u.displayName}
+                      </option>
+                    ))}
+                  </datalist>
+                </div>
+                <div className="w-full sm:w-48">
+                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                    Select Pro Plan
+                  </label>
+                  <select
+                    value={quickProPlan}
+                    onChange={(e) => setQuickProPlan(e.target.value as PlanId)}
+                    className="w-full px-3 py-2 text-xs bg-[#131C2E] border border-slate-700 rounded-xl text-white"
+                  >
+                    {(Object.keys(PLAN_META) as PaidPlanId[]).map((pid) => (
+                      <option key={pid} value={pid}>
+                        {PLAN_META[pid].label} (₹{Number(appConfig[`plan${pid === '1day' ? '1Day' : pid === '7days' ? '7Days' : pid === '1month' ? '1Month' : pid === '6months' ? '6Months' : '1Year'}Price` as keyof AppConfig] || 0)})
+                      </option>
+                    ))}
+                    <option value="free">Free (Revoke Pro)</option>
+                  </select>
+                </div>
+                <button
+                  type="submit"
+                  disabled={applyingQuickPro}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors whitespace-nowrap"
+                >
+                  <Crown className="w-3.5 h-3.5" />
+                  {applyingQuickPro ? 'Applying...' : 'Activate Plan'}
+                </button>
+              </form>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#0B1220] text-slate-200 border-b border-slate-800/90">
+                    <tr>
+                      <th className="py-3 px-4 font-semibold">Gmail ID &amp; Name</th>
+                      <th className="py-3 px-4 font-semibold">Joined</th>
+                      <th className="py-3 px-4 font-semibold">Last Login</th>
+                      <th className="py-3 px-4 font-semibold">Active Plan &amp; Expiry</th>
+                      <th className="py-3 px-4 font-semibold text-right">Grant / Change Plan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {filteredUsers.map((u) => {
+                      const active = isPlanActive(u, nowMs);
+                      const hasExpiredPaidPlan = !active && u.planId !== 'free' && u.planExpiryMs > 0;
+                      return (
+                        <tr key={u.uid} className="hover:bg-white/[0.02]">
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-white">{u.email}</div>
+                            <div className="text-[11px] text-slate-400">
+                              {u.displayName} {u.phone ? `· ${u.phone}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-slate-400 font-mono-tabular">
+                            {formatDateTime(u.createdAt)}
+                          </td>
+                          <td className="py-3 px-4 text-slate-400 font-mono-tabular">
+                            {formatDateTime(u.lastLoginAt)}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`font-semibold ${
+                                active ? 'text-emerald-400' : 'text-slate-400'
+                              }`}
+                            >
+                              {active ? `${u.planId.toUpperCase()} (Active)` : 'FREE'}
+                            </span>
+                            {active ? (
+                              <div className="text-[11px] text-slate-400 font-mono-tabular">
+                                Expires: {formatDateTime(u.planExpiryMs)}
+                              </div>
+                            ) : hasExpiredPaidPlan ? (
+                              <div className="text-[11px] text-amber-400/80 font-mono-tabular">
+                                Expired ({u.planId.toUpperCase()}): {formatDateTime(u.planExpiryMs)}
+                              </div>
+                            ) : null}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <select
+                              value={active ? u.planId : 'free'}
+                              onChange={(e) => handleManualPlanChange(u.uid, e.target.value as PlanId)}
+                              className="px-2.5 py-1.5 text-xs bg-[#0B1220] border border-slate-700 rounded-lg text-white"
+                            >
+                              <option value="free">Free (Revoke Pro)</option>
+                              {(Object.keys(PLAN_META) as PaidPlanId[]).map((pid) => (
+                                <option key={pid} value={pid}>
+                                  Grant {PLAN_META[pid].label}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          {/* SECTION 3: PAYMENT (PAYMENT APPROVALS) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.payments = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-5"
+          >
+            <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-slate-800/90 flex items-center justify-between">
+                <h3 className="text-base font-bold text-white">
+                  UPI Payment Requests ({payments.length})
+                </h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#0B1220] text-slate-200 border-b border-slate-800/90">
+                    <tr>
+                      <th className="py-3 px-4 font-semibold">User Gmail</th>
+                      <th className="py-3 px-4 font-semibold">Plan</th>
+                      <th className="py-3 px-4 font-semibold text-right">Amount</th>
+                      <th className="py-3 px-4 font-semibold">UTR / Ref ID</th>
+                      <th className="py-3 px-4 font-semibold">Submitted</th>
+                      <th className="py-3 px-4 font-semibold">Status</th>
+                      <th className="py-3 px-4 font-semibold text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {payments.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="py-10 text-center text-sm text-slate-400">
+                          Abhi koi UPI payment request nahi aayi hai.
+                        </td>
+                      </tr>
+                    ) : (
+                      payments.map((req) => (
+                        <tr key={req.id} className="hover:bg-white/[0.02]">
+                          <td className="py-3 px-4">
+                            <div className="font-semibold text-white">{req.userEmail}</div>
+                            <div className="text-[11px] text-slate-400">
+                              {req.userName} {req.phone ? `· ${req.phone}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-slate-200">{req.planLabel}</td>
+                          <td className="py-3 px-4 text-right font-mono-tabular font-semibold text-white">
+                            ₹{req.amount}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-rose-300">{req.utrNumber}</td>
+                          <td className="py-3 px-4 text-slate-400 font-mono-tabular">
+                            {formatDateTime(req.createdAt)}
+                          </td>
+                          <td className="py-3 px-4 font-semibold">
+                            <span
+                              className={
+                                req.status === 'approved'
+                                  ? 'text-emerald-400'
+                                  : req.status === 'rejected'
+                                  ? 'text-rose-400'
+                                  : 'text-amber-400'
+                              }
+                            >
+                              {req.status.toUpperCase()}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            {req.status === 'pending' ? (
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleApprove(req)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  Approve
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleReject(req)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg font-semibold"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  Reject
+                                </button>
+                              </div>
+                            ) : (
+                              <span className="text-slate-500">—</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          {/* SECTION 4: PAGES & SUPPORT */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.pages = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <form
+                onSubmit={handleSavePage}
+                className="lg:col-span-5 bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="text-base font-bold text-white flex items-center gap-2">
+                    <FilePlus2 className="w-4 h-4 text-rose-400" />
+                    {editingPageId ? 'Edit Custom Page' : 'Add New Live Page'}
+                  </h3>
+                  {editingPageId && (
+                    <button
+                      type="button"
+                      onClick={resetPageForm}
+                      className="text-xs text-slate-400 hover:text-white hover:underline"
+                    >
+                      + New Page
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">Menu Title *</label>
+                    <input
+                      type="text"
+                      required
+                      value={pageTitle}
+                      onChange={(e) => setPageTitle(e.target.value)}
+                      placeholder="e.g. Free Notes"
+                      className="w-full px-3 py-2 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">URL Slug</label>
+                    <input
+                      type="text"
+                      value={pageSlug}
+                      onChange={(e) => setPageSlug(e.target.value)}
+                      placeholder="free-notes"
+                      className="w-full px-3 py-2 text-xs font-mono bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">Short Summary</label>
+                  <input
+                    type="text"
+                    value={pageSummary}
+                    onChange={(e) => setPageSummary(e.target.value)}
+                    placeholder="Brief subtitle for visitors"
+                    className="w-full px-3 py-2 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">Page Content *</label>
+                  <textarea
+                    rows={5}
+                    required
+                    value={pageContent}
+                    onChange={(e) => setPageContent(e.target.value)}
+                    placeholder="Write full page content here (Hindi or English)..."
+                    className="w-full px-3 py-2 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 items-end">
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">Optional Link URL</label>
+                    <input
+                      type="url"
+                      value={pageExternalUrl}
+                      onChange={(e) => setPageExternalUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="w-full px-3 py-2 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pageVisible}
+                        onChange={(e) => setPageVisible(e.target.checked)}
+                        className="accent-rose-600"
+                      />
+                      Visible in Nav
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={pageOrder}
+                      onChange={(e) => setPageOrder(Number(e.target.value))}
+                      className="w-16 px-2 py-1.5 text-xs font-mono-tabular bg-[#0B1220] border border-slate-800 rounded-lg text-white"
+                      title="Display order"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingPage}
+                  className="w-full py-2.5 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] text-white rounded-xl transition-colors"
+                >
+                  {savingPage
+                    ? 'Publishing...'
+                    : editingPageId
+                    ? 'Update Page Live'
+                    : 'Publish New Page Live'}
+                </button>
+              </form>
+
+              {/* Existing Pages List + Social Links Editor */}
+              <div className="lg:col-span-7 space-y-6">
+                <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3">
+                  <h3 className="text-base font-bold text-white">
+                    Live Website Pages ({pages.length})
+                  </h3>
+                  {pages.length === 0 ? (
+                    <p className="text-xs text-slate-400">
+                      Abhi koi custom page nahi hai. Left form se naya page add karein — wo turant
+                      top navigation me dikhne lagega.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {pages.map((p) => (
+                        <div
+                          key={p.id}
+                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#0B1220] border border-slate-800 rounded-xl text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-white truncate">
+                              {p.title}{' '}
+                              <span className="font-mono text-slate-400">/{p.slug}</span>
+                            </p>
+                            <p className="text-[11px] text-slate-400">
+                              {p.visible ? 'Visible in menu' : 'Hidden'} · Order #{p.order}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePageVisibility(p)}
+                              className="p-1.5 rounded-lg border border-slate-800 text-slate-300 hover:border-rose-500"
+                              title={p.visible ? 'Hide page' : 'Show page'}
+                            >
+                              {p.visible ? (
+                                <Eye className="w-3.5 h-3.5" />
+                              ) : (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => startEditPage(p)}
+                              className="p-1.5 rounded-lg border border-slate-800 text-slate-300 hover:border-rose-500"
+                              title="Edit page"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePage(p.id)}
+                              className="p-1.5 rounded-lg border border-slate-800 text-rose-400 hover:bg-rose-950/40"
+                              title="Delete page"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Social & Tutorial Links Quick Editor */}
+                <form
+                  onSubmit={handleSaveConfig}
+                  className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3"
+                >
+                  <h3 className="text-base font-bold text-white">
+                    Social Channels &amp; Tutorial Video Links
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <div>
+                      <label className="block text-slate-300 mb-1">YouTube Channel URL</label>
+                      <input
+                        type="url"
+                        value={draftConfig.youtubeUrl || ''}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, youtubeUrl: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-300 mb-1">Facebook Page URL</label>
+                      <input
+                        type="url"
+                        value={draftConfig.facebookUrl || ''}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, facebookUrl: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-300 mb-1">Telegram Channel URL</label>
+                      <input
+                        type="url"
+                        value={draftConfig.telegramUrl || ''}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, telegramUrl: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-slate-300 mb-1">Instagram URL</label>
+                      <input
+                        type="url"
+                        value={draftConfig.instagramUrl || ''}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, instagramUrl: e.target.value }))
+                        }
+                        className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-slate-300 mb-1">
+                        "How to Use" YouTube Tutorial Video URL (Embeds on Help Page)
+                      </label>
+                      <input
+                        type="url"
+                        value={draftConfig.tutorialVideoUrl || ''}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, tutorialVideoUrl: e.target.value }))
+                        }
+                        placeholder="https://www.youtube.com/watch?v=..."
+                        className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={savingConfig}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] text-white rounded-xl transition-colors"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      Update Links Live
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+
+            {/* Support Tickets Queue */}
+            <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3">
+              <h3 className="text-base font-bold text-white">
+                Creator Support Tickets ({tickets.length})
+              </h3>
+              {tickets.length === 0 ? (
+                <p className="text-xs text-slate-400">Koi support ticket abhi nahi aaya hai.</p>
+              ) : (
+                <div className="space-y-3">
+                  {tickets.map((t) => (
+                    <div
+                      key={t.id}
+                      className="p-4 rounded-xl bg-[#0B1220] border border-slate-800 space-y-2.5 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="font-bold text-white">{t.subject}</span>
+                          <span className="mx-1.5 text-slate-500">·</span>
+                          <span className="text-slate-300">{t.userEmail}</span>
+                        </div>
+                        <span
+                          className={`font-semibold ${
+                            t.status === 'resolved' ? 'text-emerald-400' : 'text-amber-400'
+                          }`}
+                        >
+                          {t.status.toUpperCase()}
+                        </span>
+                      </div>
+                      <p className="text-slate-300">{t.message}</p>
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <input
+                          type="text"
+                          value={replyMap[t.id] ?? t.adminReply ?? ''}
+                          onChange={(e) =>
+                            setReplyMap((prev) => ({ ...prev, [t.id]: e.target.value }))
+                          }
+                          placeholder="Reply likhein..."
+                          className="flex-1 min-w-[200px] px-3 py-1.5 bg-[#131C2E] border border-slate-700 rounded-lg text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await updateSupportTicket(
+                              t.id,
+                              'resolved',
+                              replyMap[t.id] ?? t.adminReply ?? 'Resolved by Admin'
+                            );
+                            onNotify('success', 'Ticket reply save & resolved!');
+                          }}
+                          className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-semibold"
+                        >
+                          Reply &amp; Resolve
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteSupportTicket(t.id);
+                            onNotify('info', 'Ticket deleted.');
+                          }}
+                          className="p-1.5 text-rose-400 hover:bg-rose-950/40 rounded-lg"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* SECTION 5: SETTINGS (BRANDING, PRICING, UPI, WATERMARK) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.settings = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <form onSubmit={handleSaveConfig} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Website Name & Logo Branding */}
+              <div className="lg:col-span-2 bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-white">
+                      Website Name &amp; Logo (Live Branding)
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Yahan se website ka naam aur header/tab logo lagayein ya badlein.
+                    </p>
+                  </div>
+
+                  {/* Live Header Preview */}
+                  <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-[#0B1220] border border-slate-800">
+                    <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                      Preview:
+                    </span>
+                    {draftConfig.siteLogoUrl && (
+                      <img
+                        src={draftConfig.siteLogoUrl}
+                        alt={draftConfig.siteName || 'Website Logo'}
+                        referrerPolicy="no-referrer"
+                        className="h-7 w-auto max-w-[100px] object-contain rounded"
+                      />
+                    )}
+                    <span className="text-sm font-extrabold tracking-tight text-white">
+                      {(draftConfig.siteName || '').trim() || 'QuizPatra'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Website Name
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={draftConfig.siteName ?? ''}
+                      onChange={(e) => setDraftConfig((c) => ({ ...c, siteName: e.target.value }))}
+                      placeholder="e.g. QuizPatra"
+                      className="w-full px-3.5 py-2.5 text-sm font-semibold bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-slate-300">
+                      Website Logo (Upload PNG/JPG ya URL dalein)
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => siteLogoInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0B1220] border border-slate-700 rounded-xl text-slate-200 hover:border-rose-500"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        {draftConfig.siteLogoUrl ? 'Change Website Logo' : 'Upload Website Logo'}
+                      </button>
+                      {draftConfig.siteLogoUrl && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openAdjustModal('logo')}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0B1220] border border-emerald-600/60 text-emerald-300 hover:border-emerald-400 rounded-xl cursor-pointer"
+                          >
+                            <Crop className="w-3.5 h-3.5" />
+                            Zoom / Move
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              rawUploadsRef.current.logo = undefined;
+                              setDraftConfig((c) => ({ ...c, siteLogoUrl: '' }));
+                            }}
+                            className="px-2.5 py-2 text-xs font-medium text-rose-400 hover:underline cursor-pointer"
+                          >
+                            Remove Logo
+                          </button>
+                        </>
+                      )}
+                      <input
+                        ref={siteLogoInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleSiteLogoUpload}
+                        className="hidden"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      value={
+                        draftConfig.siteLogoUrl?.startsWith('data:')
+                          ? ''
+                          : draftConfig.siteLogoUrl || ''
+                      }
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, siteLogoUrl: e.target.value }))
+                      }
+                      placeholder={
+                        draftConfig.siteLogoUrl?.startsWith('data:')
+                          ? 'Uploaded logo ready (ya naya HTTPS URL paste karein)'
+                          : 'Optional Logo URL (https://...)'
+                      }
+                      className="w-full px-3.5 py-2 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-3 flex justify-end border-t border-slate-800">
+                  <button
+                    type="submit"
+                    disabled={savingConfig}
+                    className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingConfig ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Share Preview (WhatsApp / Social Link Card) */}
+              <div className="lg:col-span-2 bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-white flex items-center gap-2">
+                      <Share2 className="w-4 h-4 text-emerald-400" />
+                      Share Preview
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      WhatsApp aur social media par website link share karne par yahi photo (1200×630), title aur description dikhega.
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-mono-tabular px-2.5 py-1 rounded-lg bg-[#0B1220] border border-slate-800 text-slate-300">
+                    16:9 · 1200×630 px
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                  {/* Left: Large 16:9 Share Photo Upload & Preview */}
+                  <div className="lg:col-span-7 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="block text-xs font-semibold text-slate-200">
+                        1. Share Photo (16:9) — Size 1200×630
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => shareImageInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl transition-colors cursor-pointer"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          {draftConfig.shareImageUrl ? 'Change Share Photo' : 'Upload Share Photo'}
+                        </button>
+                        {draftConfig.shareImageUrl && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openAdjustModal('share')}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold bg-[#0B1220] border border-emerald-500/60 text-emerald-300 hover:border-emerald-400 rounded-xl cursor-pointer"
+                            >
+                              <Crop className="w-3.5 h-3.5" />
+                              Zoom / Move
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                rawUploadsRef.current.share = undefined;
+                                setDraftConfig((c) => ({ ...c, shareImageUrl: '' }));
+                              }}
+                              className="px-2.5 py-2 text-xs font-medium text-rose-400 hover:underline cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          </>
+                        )}
+                        <input
+                          ref={shareImageInputRef}
+                          type="file"
+                          accept="image/*"
+                          onChange={handleShareImageUpload}
+                          className="hidden"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Large 16:9 Preview Box */}
+                    <div className="rounded-2xl overflow-hidden border border-slate-700/80 bg-[#0B1220] shadow-lg">
+                      <div className="relative w-full aspect-video bg-slate-950 flex items-center justify-center overflow-hidden">
+                        <img
+                          src={draftConfig.shareImageUrl || '/share-preview-default.jpg'}
+                          alt="WhatsApp 16:9 Share Preview"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                        {!draftConfig.shareImageUrl && (
+                          <div className="absolute bottom-2.5 left-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/80 border border-slate-700/80 text-[11px] text-slate-200">
+                            <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+                            Default 1200×630 Share Banner (Upload karke badal sakte hain)
+                          </div>
+                        )}
+                      </div>
+                      <div className="p-3.5 bg-[#111B2E] border-t border-slate-800 space-y-1">
+                        <p className="text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
+                          WhatsApp Link Card Preview
+                        </p>
+                        <p className="text-sm font-bold text-white line-clamp-1">
+                          {(draftConfig.shareTitle ?? DEFAULT_SHARE_TITLE).trim() || DEFAULT_SHARE_TITLE}
+                        </p>
+                        <p className="text-xs text-slate-300 line-clamp-2">
+                          {(draftConfig.shareDescription ?? DEFAULT_SHARE_DESCRIPTION).trim() ||
+                            DEFAULT_SHARE_DESCRIPTION}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: Share Title & Share Description Text Boxes */}
+                  <div className="lg:col-span-5 space-y-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                        2. Share Title
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={draftConfig.shareTitle ?? DEFAULT_SHARE_TITLE}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, shareTitle: e.target.value }))
+                        }
+                        placeholder={DEFAULT_SHARE_TITLE}
+                        className="w-full px-3.5 py-2.5 text-sm font-semibold bg-[#0B1220] border border-slate-800 focus:border-emerald-500 outline-none rounded-xl text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                        3. Share Description
+                      </label>
+                      <textarea
+                        rows={4}
+                        maxLength={320}
+                        value={draftConfig.shareDescription ?? DEFAULT_SHARE_DESCRIPTION}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, shareDescription: e.target.value }))
+                        }
+                        placeholder={DEFAULT_SHARE_DESCRIPTION}
+                        className="w-full px-3.5 py-2.5 text-sm bg-[#0B1220] border border-slate-800 focus:border-emerald-500 outline-none rounded-xl text-white resize-none"
+                      />
+                    </div>
+
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Website Logo aur Favicon alag rehte hain — WhatsApp share preview me sirf yahi Share Photo (1200×630), Share Title aur Share Description dikhta hai.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="pt-3 flex justify-end border-t border-slate-800">
+                  <button
+                    type="submit"
+                    disabled={savingConfig}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingConfig ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Photo Scan AI, Notes Studio & Pro Controls */}
+              <div className="lg:col-span-2 bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    Photo Scan AI, Notes &amp; Topic Studio &amp; Pro Controls
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Copy/book photo upload feature, Notes &amp; Topic section, aur Pro Plan limits yahan se
+                    control karein.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
+                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="font-semibold text-white">Photo Scan AI (Copy/Book)</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        MCQ &amp; Notes dono me photo upload feature chalu/band karein.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.aiPhotoScanEnabled !== false}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, aiPhotoScanEnabled: e.target.checked }))
+                      }
+                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                    />
+                  </label>
+
+                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="font-semibold text-white">Notes &amp; Topic Section</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Bade long-answer topics (jaise What is Light) ka alag section dikhayein.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.notesStudioEnabled !== false}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, notesStudioEnabled: e.target.checked }))
+                      }
+                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                    />
+                  </label>
+
+                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="font-semibold text-white">Photo Scan: Pro Plan Only</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        On karne par Photo Scan sirf Pro Plan users use kar payenge.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draftConfig.aiPhotoProOnly)}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, aiPhotoProOnly: e.target.checked }))
+                      }
+                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                    />
+                  </label>
+
+                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="font-semibold text-white">Topic Notes PDF: Pro Only</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        High-Quality Typed Notes PDF download sirf Pro Plan par lock karein.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draftConfig.notesPdfProOnly)}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, notesPdfProOnly: e.target.checked }))
+                      }
+                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                    />
+                  </label>
+
+                  <div className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 space-y-1.5">
+                    <label className="block font-semibold text-white">
+                      Free Daily Photo Scan Limit
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={Number(draftConfig.aiPhotoFreeDailyLimit || 5)}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({
+                            ...c,
+                            aiPhotoFreeDailyLimit: Math.max(
+                              1,
+                              Math.min(100, Number(e.target.value) || 5)
+                            ),
+                          }))
+                        }
+                        className="w-24 px-3 py-1.5 text-xs font-mono-tabular bg-[#131C2E] border border-slate-700 rounded-lg text-white"
+                      />
+                      <span className="text-[11px] text-slate-400">scans / day (Pro = Unlimited)</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-2 flex justify-end border-t border-slate-800">
+                  <button
+                    type="submit"
+                    disabled={savingConfig}
+                    className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingConfig ? 'Saving...' : 'Save Feature & Pro Controls'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Plan Prices & UPI */}
+              <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+                <h3 className="text-base font-bold text-white">
+                  Paid Plan Prices (INR) &amp; UPI Scanner
+                </h3>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                  {[
+                    { key: 'plan1DayPrice', label: '1 Day (₹)' },
+                    { key: 'plan7DaysPrice', label: '7 Days (₹)' },
+                    { key: 'plan1MonthPrice', label: '1 Month (₹)' },
+                    { key: 'plan6MonthsPrice', label: '6 Months (₹)' },
+                    { key: 'plan1YearPrice', label: '1 Year (₹)' },
+                  ].map((item) => (
+                    <div key={item.key}>
+                      <label className="block text-xs text-slate-300 mb-1">{item.label}</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={Number(draftConfig[item.key as keyof AppConfig] || 0)}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, [item.key]: Number(e.target.value) }))
+                        }
+                        className="w-full px-3 py-2 text-sm font-mono-tabular bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">UPI ID</label>
+                    <input
+                      type="text"
+                      value={draftConfig.upiId}
+                      onChange={(e) => setDraftConfig((c) => ({ ...c, upiId: e.target.value }))}
+                      className="w-full px-3 py-2 text-sm font-mono bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-slate-300 mb-1">
+                      Payee / Merchant Name
+                    </label>
+                    <input
+                      type="text"
+                      value={draftConfig.upiMerchantName}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, upiMerchantName: e.target.value }))
+                      }
+                      className="w-full px-3 py-2 text-sm bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => qrInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0B1220] border border-slate-700 rounded-xl text-slate-200 hover:border-rose-500"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      {draftConfig.upiQrUrl ? 'Change UPI QR Image' : 'Upload UPI QR Scanner'}
+                    </button>
+                    {draftConfig.upiQrUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setDraftConfig((c) => ({ ...c, upiQrUrl: '' }))}
+                        className="text-xs text-rose-400 hover:underline"
+                      >
+                        Remove
+                      </button>
+                    )}
+                    <input
+                      ref={qrInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleQrUpload}
+                      className="hidden"
+                    />
+                  </div>
+                  {draftConfig.upiQrUrl && (
+                    <img
+                      src={draftConfig.upiQrUrl}
+                      alt="Admin UPI QR"
+                      referrerPolicy="no-referrer"
+                      className="w-16 h-16 rounded-lg border border-slate-700 object-contain bg-white"
+                    />
+                  )}
+                </div>
+
+                <div className="pt-3 flex justify-end border-t border-slate-800">
+                  <button
+                    type="submit"
+                    disabled={savingConfig}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingConfig ? 'Saving...' : 'Save Plan Prices & UPI'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Live Watermark & Announcement Editor */}
+              <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-base font-bold text-white">
+                    Live Watermark Customizer (Free Users)
+                  </h3>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.watermarkEnabled}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, watermarkEnabled: e.target.checked }))
+                      }
+                      className="accent-rose-600"
+                    />
+                    Watermark Active
+                  </label>
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">
+                    Watermark Text (Appears on Free Videos &amp; PDFs)
+                  </label>
+                  <input
+                    type="text"
+                    value={draftConfig.watermarkText}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, watermarkText: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-sm bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">
+                    Diagonal Watermark Opacity: {draftConfig.watermarkOpacity}%
+                  </label>
+                  <input
+                    type="range"
+                    min={3}
+                    max={25}
+                    value={draftConfig.watermarkOpacity}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, watermarkOpacity: Number(e.target.value) }))
+                    }
+                    className="w-full accent-rose-600"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => wmLogoInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0B1220] border border-slate-700 rounded-xl text-slate-200 hover:border-rose-500"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      {draftConfig.watermarkLogoUrl
+                        ? 'Change Watermark Logo'
+                        : 'Upload Watermark Logo'}
+                    </button>
+                    {draftConfig.watermarkLogoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setDraftConfig((c) => ({ ...c, watermarkLogoUrl: '' }))}
+                        className="text-xs text-rose-400 hover:underline"
+                      >
+                        Remove
+                      </button>
+                    )}
+                    <input
+                      ref={wmLogoInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleWmLogoUpload}
+                      className="hidden"
+                    />
+                  </div>
+                  {draftConfig.watermarkLogoUrl && (
+                    <img
+                      src={draftConfig.watermarkLogoUrl}
+                      alt="Watermark logo"
+                      referrerPolicy="no-referrer"
+                      className="w-10 h-10 rounded-lg border border-slate-700 object-cover"
+                    />
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">
+                    Top Announcement Notice (Optional — shows live on Studio)
+                  </label>
+                  <input
+                    type="text"
+                    value={draftConfig.announcementText || ''}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, announcementText: e.target.value }))
+                    }
+                    placeholder="e.g. Diwali Offer: 1 Month Pro now at ₹149!"
+                    className="w-full px-3 py-2 text-sm bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                  />
+                </div>
+
+                <div className="pt-2 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={savingConfig}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingConfig ? 'Saving Live...' : 'Save & Publish Changes Live'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </section>
+        </div>
+      </div>
+
+      <ImageCropAdjustModal
+        isOpen={Boolean(cropModal)}
+        mode={cropModal?.mode || 'share'}
+        imageSrc={cropModal?.imageSrc || ''}
+        onCancel={() => setCropModal(null)}
+        onApply={(croppedDataUrl) => {
+          if (!cropModal) return;
+          if (cropModal.mode === 'logo') {
+            setDraftConfig((c) => ({ ...c, siteLogoUrl: croppedDataUrl }));
+            onNotify('info', 'Website Logo set ho gaya — Save Changes dabakar live karein.');
+          } else {
+            setDraftConfig((c) => ({ ...c, shareImageUrl: croppedDataUrl }));
+            onNotify('info', 'Share Photo (1200×630) set ho gaya — Save Changes dabakar live karein.');
+          }
+          setCropModal(null);
+        }}
+      />
+    </div>
+  );
+};

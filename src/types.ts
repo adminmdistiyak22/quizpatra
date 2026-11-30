@@ -1,0 +1,258 @@
+export type OptionKey = 'A' | 'B' | 'C' | 'D';
+
+export interface QuizQuestion {
+  id: string;
+  question: string;
+  options: {
+    A: string;
+    B: string;
+    C: string;
+    D: string;
+  };
+  correctOption: OptionKey;
+  explanation?: string;
+  customTimerSeconds?: number;
+  customTransition?: SlideTransitionType;
+}
+
+export type AspectRatioMode = '16:9' | '9:16';
+
+export type SlideTransitionType = 'slide' | 'fade' | 'zoom' | 'wipe' | 'none';
+
+export type PlanId = 'free' | '1day' | '7days' | '1month' | '6months' | '1year';
+
+export type PaidPlanId = Exclude<PlanId, 'free'>;
+
+export interface CustomBrandTheme {
+  accentColor: string;
+  bgColor: string;
+  isDarkSurface: boolean;
+}
+
+export interface StudioSettings {
+  quizTitle: string;
+  subjectTag: string;
+  aspectRatio: AspectRatioMode;
+  themeId: string;
+  timerSeconds: number;
+  revealSeconds: number;
+  slideTransition?: SlideTransitionType;
+  soundEnabled: boolean;
+  showSafeZone: boolean;
+  channelName: string;
+  channelFooter: string;
+  channelLogoUrl: string;
+  customBgUrl: string;
+  customBgOverlayOpacity: number; // 0 to 80
+  customTextMode: 'light' | 'dark';
+  customBrandTheme?: CustomBrandTheme;
+}
+
+export interface ThemePreset {
+  id: string;
+  name: string;
+  tier: 'free' | 'pro';
+  bgColor: string;
+  bgGradientEnd?: string;
+  bgImageUrl?: string;
+  cardBg: string;
+  cardBorder: string;
+  textColor: string;
+  mutedColor: string;
+  accentColor: string;
+  optionBg: string;
+  optionBorder: string;
+  correctBg: string;
+  correctBorder: string;
+  correctText: string;
+  isDarkSurface: boolean;
+}
+
+export interface AppConfig {
+  siteName?: string;
+  siteLogoUrl?: string;
+  shareImageUrl?: string;
+  shareTitle?: string;
+  shareDescription?: string;
+  plan1DayPrice: number;
+  plan7DaysPrice: number;
+  plan1MonthPrice: number;
+  plan6MonthsPrice: number;
+  plan1YearPrice: number;
+  upiId: string;
+  upiMerchantName: string;
+  upiQrUrl?: string;
+  watermarkText: string;
+  watermarkLogoUrl?: string;
+  watermarkOpacity: number;
+  watermarkEnabled: boolean;
+  youtubeUrl?: string;
+  facebookUrl?: string;
+  telegramUrl?: string;
+  instagramUrl?: string;
+  tutorialVideoUrl?: string;
+  supportEmail?: string;
+  announcementText?: string;
+  aiPhotoScanEnabled?: boolean;
+  notesStudioEnabled?: boolean;
+  aiPhotoProOnly?: boolean;
+  aiPhotoFreeDailyLimit?: number;
+  notesPdfProOnly?: boolean;
+  updatedAt?: unknown;
+}
+
+export interface DynamicPage {
+  id: string;
+  title: string;
+  slug: string;
+  summary?: string;
+  content: string;
+  externalUrl?: string;
+  visible: boolean;
+  order: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string;
+  phone?: string;
+  channelName?: string;
+  role?: string;
+  profileCompleted?: boolean;
+  planId: PlanId;
+  planExpiryMs: number;
+  createdAt?: unknown;
+  lastLoginAt?: unknown;
+}
+
+export interface SavedQuiz {
+  id: string;
+  ownerId: string;
+  title: string;
+  questions: QuizQuestion[];
+  settings: StudioSettings;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PaymentRequest {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  phone?: string;
+  planId: PaidPlanId;
+  planLabel: string;
+  amount: number;
+  utrNumber: string;
+  status: 'pending' | 'approved' | 'rejected';
+  adminNote?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface SupportTicket {
+  id: string;
+  userId: string;
+  userEmail: string;
+  userName: string;
+  subject: string;
+  message: string;
+  status: 'open' | 'resolved';
+  adminReply?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface DailyStats {
+  dateKey: string;
+  visits: number;
+  exports: number;
+  shares: number;
+  updatedAt?: unknown;
+}
+
+export interface TopicNoteSection {
+  id: string;
+  heading: string;
+  summary: string;
+  bulletPoints: string[];
+  keyFormulaOrFact?: string;
+  example?: string;
+}
+
+export interface TopicNoteDocument {
+  id: string;
+  title: string;
+  subject: string;
+  overview: string;
+  sections: TopicNoteSection[];
+  examTip?: string;
+}
+
+export interface TopicSlide {
+  id: string;
+  slideType: 'intro' | 'section' | 'takeaway';
+  slideTitle: string;
+  badgeLabel: string;
+  bodyParagraph: string;
+  bullets: string[];
+  calloutLabel?: string;
+  calloutText?: string;
+}
+
+export interface ToastMessage {
+  id: string;
+  type: 'success' | 'error' | 'info';
+  text: string;
+}
+
+export type BoardName = 'Bihar Board' | 'CBSE';
+export type BoardClassLevel = '9' | '10' | '11' | '12';
+export type BoardSubject =
+  | 'Physics'
+  | 'Chemistry'
+  | 'Maths'
+  | 'Biology'
+  | 'English'
+  | 'Hindi'
+  | 'Urdu'
+  | 'SST'
+  | 'Sanskrit';
+
+export type BoardLanguageMedium = 'auto' | 'english' | 'hindi' | 'bilingual';
+
+export interface BoardVviQuestion {
+  id: string;
+  questionNumber: number;
+  questionType: string;
+  questionText: string;
+  options?: {
+    A: string;
+    B: string;
+    C: string;
+    D: string;
+  };
+  marks: string;
+  chancePercent: number;
+  chanceLabel: string;
+  reason2027: string;
+  topicTag?: string;
+}
+
+export interface BoardVviPaper {
+  id: string;
+  board: BoardName;
+  classLevel: BoardClassLevel;
+  subject: BoardSubject;
+  chapterLabel: string;
+  isAllChapters: boolean;
+  totalMarks: string;
+  medium: BoardLanguageMedium;
+  questions: BoardVviQuestion[];
+  generatedAtIso: string;
+}
