@@ -47,6 +47,7 @@ import {
   subscribeUserProfile,
   subscribeUserQuizzes,
   subscribeUserTickets,
+  subscribeUserVviHistory,
   subscribeVisiblePages,
   syncUserProfileOnLogin,
   trackDailyMetric,
@@ -55,9 +56,11 @@ import { useExpiryClock } from './hooks/useExpiryClock';
 import {
   AppConfig,
   DynamicPage,
+  PaidPlanId,
   PaymentRequest,
   QuizQuestion,
   SavedQuiz,
+  SavedVviHistory,
   StudioSettings,
   SupportTicket,
   ToastMessage,
@@ -159,6 +162,8 @@ export default function App() {
   const [savingCloud, setSavingCloud] = useState(false);
   const [userPayments, setUserPayments] = useState<PaymentRequest[]>([]);
   const [userTickets, setUserTickets] = useState<SupportTicket[]>([]);
+  const [vviHistory, setVviHistory] = useState<SavedVviHistory[]>([]);
+  const [selectedPlanHint, setSelectedPlanHint] = useState<PaidPlanId | undefined>(undefined);
 
   // Real-time Public AppConfig & Dynamic Pages
   const [appConfig, setAppConfig] = useState<AppConfig>(DEFAULT_APP_CONFIG);
@@ -289,6 +294,7 @@ export default function App() {
       setCloudQuizzes([]);
       setUserPayments([]);
       setUserTickets([]);
+      setVviHistory([]);
       return;
     }
 
@@ -297,6 +303,7 @@ export default function App() {
       subscribeUserQuizzes(user.uid, setCloudQuizzes),
       subscribeUserPayments(user.uid, setUserPayments),
       subscribeUserTickets(user.uid, setUserTickets),
+      subscribeUserVviHistory(user.uid, setVviHistory),
     ];
     return () => unsubs.forEach((u) => u());
   }, [authReady, user]);
@@ -949,9 +956,17 @@ export default function App() {
 
         {route.type === 'vvi' && (
           <BoardVviStudio
+            user={user}
+            profile={profile}
+            vviHistory={vviHistory}
             appConfig={appConfig}
             studioSettings={settings}
             isProActive={proActive}
+            onSignIn={handleSignIn}
+            onOpenPlans={(planId) => {
+              setSelectedPlanHint(planId);
+              setRoute({ type: 'plans' });
+            }}
             onTrackExport={() => trackDailyMetric('exports')}
             onNotify={notify}
           />
@@ -963,6 +978,7 @@ export default function App() {
             user={user}
             profile={profile}
             userPayments={userPayments}
+            initialPlanId={selectedPlanHint}
             onSignIn={handleSignIn}
             onBack={goBack}
             onNotify={notify}

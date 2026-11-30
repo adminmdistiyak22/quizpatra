@@ -1,13 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { User } from 'firebase/auth';
 import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Crown,
   Download,
+  Eye,
   FileText,
+  History,
   Layers,
   Loader2,
+  Lock,
+  LogIn,
   Palette,
   RefreshCw,
   RotateCcw,
@@ -23,6 +29,12 @@ import {
   SUBJECT_CHAPTER_SUGGESTIONS,
   SUBJECT_QUESTION_TYPES,
 } from '../constants/boardVvi';
+import { getPlanPrice } from '../constants/themes';
+import {
+  formatDateTime,
+  getUserVviCredits,
+  saveVviHistoryAndConsumeCredit,
+} from '../firebase';
 import {
   AppConfig,
   BoardClassLevel,
@@ -31,7 +43,10 @@ import {
   BoardSubject,
   BoardVviPaper,
   CustomBrandTheme,
+  PaidPlanId,
+  SavedVviHistory,
   StudioSettings,
+  UserProfile,
 } from '../types';
 import { compressImageDataUrl } from '../utils/canvasRenderer';
 import type { PdfFontSize } from '../utils/pdfStudioRenderer';
@@ -44,9 +59,14 @@ import { buildVviVectorDocument, generateVectorPDF } from '../utils/vectorPdfCli
 import { BrandThemeSelector } from './BrandThemeSelector';
 
 interface BoardVviStudioProps {
+  user: User | null;
+  profile: UserProfile | null;
+  vviHistory: SavedVviHistory[];
   appConfig: AppConfig;
   studioSettings: StudioSettings;
   isProActive: boolean;
+  onSignIn: () => Promise<void>;
+  onOpenPlans: (planId?: PaidPlanId) => void;
   onTrackExport: () => void;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
@@ -105,9 +125,14 @@ function loadInitialVviBranding(studioSettings: StudioSettings): VviBrandingStat
 }
 
 export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
+  user,
+  profile,
+  vviHistory,
   appConfig,
   studioSettings,
   isProActive,
+  onSignIn,
+  onOpenPlans,
   onTrackExport,
   onNotify,
 }) => {
@@ -130,9 +155,19 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
   const [fontSize, setFontSize] = useState<PdfFontSize>('medium');
 
   const [paper, setPaper] = useState<BoardVviPaper | null>(null);
+  const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
+  const [showHistoryPanel, setShowHistoryPanel] = useState<boolean>(false);
+  const [downloadingHistoryId, setDownloadingHistoryId] = useState<string | null>(null);
   const [previousQuestionHistory, setPreviousQuestionHistory] = useState<string[]>([]);
   const [generating, setGenerating] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+
+  const vviCredits = getUserVviCredits(profile);
+  const hasVviAccess = Boolean(user && user.emailVerified && vviCredits >= 1);
+  const vvi1Price = getPlanPrice(appConfig, 'vvi1');
+  const vvi6Price = getPlanPrice(appConfig, 'vvi6');
+  const hasPaidVviAccess =
+    isProActive || vviCredits > 0 || vviHistory.length > 0 || Boolean(activeHistoryId);
 
   useEffect(() => {
     try {
@@ -210,6 +245,23 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
   };
 
   const handleGenerate = async (isRegenerate = false) => {
+    if (generating) return;
+
+    if (!user || !user.emailVerified) {
+      onNotify('info', 'Board VVI / PYQ chalane ke liye pehle Google Account se Sign In karein.');
+      await onSignIn();
+      return;
+    }
+
+    if (vviCredits < 1) {
+      onNotify(
+        'error',
+        `Board VVI / PYQ bina VVI Pro Plan ke nahi chalega. ₹${vvi1Price} (1 Subject) ya ₹${vvi6Price} (5+1 Free) plan lein.`
+      );
+      onOpenPlans('vvi1');
+      return;
+    }
+
     const safeCount = Math.max(1, Math.min(50, Number(customCountInput) || questionCount || 10));
     setQuestionCount(safeCount);
     setCustomCountInput(String(safeCount));
@@ -279,13 +331,16 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
         );
       }
 
-      setPaper(data.paper);
+      const savedHistory = await saveVviHistoryAndConsumeCredit(user.uid, data.paper);
+      setPaper(savedHistory.paper);
+      setActiveHistoryId(savedHistory.id);
+      setShowHistoryPanel(false);
       setPreviousQuestionHistory((prev) =>
-        [...prev, ...data.paper!.questions.map((q) => q.questionText)].slice(-40)
+        [...prev, ...savedHistory.paper.questions.map((q) => q.questionText)].slice(-40)
       );
       onNotify(
         'success',
-        `${data.paper.board} Class ${data.paper.classLevel} ${data.paper.subject} ke ${data.paper.questions.length} VVI Questions taiyar hain!`
+        `${savedHistory.board} Class ${savedHistory.classLevel} ${savedHistory.subject} ke ${savedHistory.questionCount} VVI Questions taiyar hain aur History me save ho gaye! (1 Subject Credit use hua)`
       );
     } catch (err) {
       const msg =
@@ -320,22 +375,40 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
 
   const handleClearPaper = () => {
     setPaper(null);
+    setActiveHistoryId(null);
     setPreviousQuestionHistory([]);
-    onNotify('info', 'Board VVI Paper clear kar diya gaya.');
+    onNotify('info', 'Board VVI Paper preview clear kar diya gaya (Aapka paper History me safe hai).');
   };
 
-  const handleDownloadVectorPdf = async () => {
-    if (!paper || paper.questions.length === 0) {
-      onNotify('error', 'Pehle Board VVI Questions generate karein.');
+  const handleViewFromHistory = (item: SavedVviHistory) => {
+    setPaper(item.paper);
+    setActiveHistoryId(item.id);
+    setShowHistoryPanel(false);
+    onNotify(
+      'info',
+      `History se "${item.board} Class ${item.classLevel} ${item.subject}" load ho gaya!`
+    );
+  };
+
+  const handleDownloadVectorPdf = async (
+    targetPaper: BoardVviPaper | null = paper,
+    historyItemId?: string
+  ) => {
+    if (!targetPaper || targetPaper.questions.length === 0) {
+      onNotify('error', 'Pehle Board VVI Questions generate ya History se open karein.');
       return;
     }
 
-    setExportingPdf(true);
+    if (historyItemId) {
+      setDownloadingHistoryId(historyItemId);
+    } else {
+      setExportingPdf(true);
+    }
     try {
       const vectorDoc = buildVviVectorDocument({
-        paper,
+        paper: targetPaper,
         settings: studioSettings,
-        isProActive,
+        isProActive: hasPaidVviAccess,
         themePresetId: branding.themePresetId,
         customBrandTheme: branding.customBrandTheme,
         customBgImageUrl: branding.customPageUrl,
@@ -348,12 +421,12 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
       const pdfBlob = await generateVectorPDF({
         doc: vectorDoc,
         appConfig,
-        isProActive,
+        isProActive: hasPaidVviAccess,
       });
 
-      const slugBoard = paper.board.toLowerCase().replace(/\s+/g, '-');
-      const slugSub = paper.subject.toLowerCase().replace(/\s+/g, '-');
-      const fileName = `${slugBoard}-class-${paper.classLevel}-${slugSub}-vvi-questions.pdf`;
+      const slugBoard = targetPaper.board.toLowerCase().replace(/\s+/g, '-');
+      const slugSub = targetPaper.subject.toLowerCase().replace(/\s+/g, '-');
+      const fileName = `${slugBoard}-class-${targetPaper.classLevel}-${slugSub}-vvi-questions.pdf`;
 
       const url = URL.createObjectURL(pdfBlob);
       const anchor = document.createElement('a');
@@ -374,7 +447,11 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
         err instanceof Error ? err.message : 'VVI Vector PDF export karne me error aaya.';
       onNotify('error', msg);
     } finally {
-      setExportingPdf(false);
+      if (historyItemId) {
+        setDownloadingHistoryId(null);
+      } else {
+        setExportingPdf(false);
+      }
     }
   };
 
@@ -412,29 +489,199 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
           <span>Bihar Board &amp; CBSE · Sirf 85%+ Chance Wale Questions (No Answers · Vector PDF)</span>
         </div>
 
-        {paper && paper.questions.length > 0 && (
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* VVI Credits Pill */}
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold font-mono-tabular ${
+              hasVviAccess
+                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+            }`}
+          >
+            {hasVviAccess ? <Crown className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+            {user ? `${vviCredits} Subject Credit${vviCredits === 1 ? '' : 's'} Left` : 'VVI Pro Plan Required'}
+          </span>
+
+          {/* Persistent History Toggle Button */}
+          <button
+            type="button"
+            onClick={() => setShowHistoryPanel((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors ${
+              showHistoryPanel
+                ? 'bg-indigo-600 text-white border-indigo-600'
+                : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-indigo-500'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            History ({vviHistory.length})
+          </button>
+
+          {paper && paper.questions.length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => handleGenerate(true)}
+                disabled={generating}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-900/60 disabled:opacity-60 transition-colors"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${generating ? 'animate-spin' : ''}`} />
+                New Set (1 Credit)
+              </button>
+              <button
+                type="button"
+                onClick={handleClearPaper}
+                disabled={generating}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900/50 disabled:opacity-60 transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Clear
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Pro Plan Gate Notice when user has 0 credits or isn't signed in */}
+      {!hasVviAccess && (
+        <div className="bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              Board VVI / PYQ chalane ke liye VVI Pro Plan zaroori hai
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              1 Subject sirf <strong>1 baar</strong> generate hoga (₹{vvi1Price} me 1 Subject, ya ₹{vvi6Price} me 5 Subjects + 1 Subject FREE = Total 6). Generate karne ke baad aapka VVI paper hamesha <strong>History</strong> me save rahega jahan se kabhi bhi dekh aur PDF download kar sakte hain.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {!user ? (
+              <button
+                type="button"
+                onClick={onSignIn}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Google Sign In
+              </button>
+            ) : null}
             <button
               type="button"
-              onClick={() => handleGenerate(true)}
-              disabled={generating}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-900/60 disabled:opacity-60 transition-colors"
+              onClick={() => onOpenPlans('vvi1')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-indigo-600 hover:opacity-90 text-white text-xs font-bold transition-opacity"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${generating ? 'animate-spin' : ''}`} />
-              New VVI Set Generate Karein
+              <Crown className="w-3.5 h-3.5 text-amber-400" />
+              1 Subject (₹{vvi1Price})
             </button>
             <button
               type="button"
-              onClick={handleClearPaper}
-              disabled={generating}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900/50 disabled:opacity-60 transition-colors"
+              onClick={() => onOpenPlans('vvi6')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Clear All
+              <Sparkles className="w-3.5 h-3.5" />
+              5+1 Free (₹{vvi6Price})
             </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
+
+      {/* Persistent VVI History Drawer / Panel */}
+      {showHistoryPanel && (
+        <div className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/80 rounded-2xl p-4 sm:p-5 space-y-3 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <History className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                Saved Board VVI / PYQ History ({vviHistory.length})
+              </h2>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Website band hone ya kat jane par bhi aapke sabhi generated VVI papers yahan surakshit rehte hain — bina naya credit kharch kiye View ya PDF Download karein.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowHistoryPanel(false)}
+              className="px-2.5 py-1 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg"
+            >
+              Close
+            </button>
+          </div>
+
+          {!user ? (
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <span className="text-slate-600 dark:text-slate-300">
+                Apni saved VVI history dekhne ke liye Google Sign In karein.
+              </span>
+              <button
+                type="button"
+                onClick={onSignIn}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Sign In
+              </button>
+            </div>
+          ) : vviHistory.length === 0 ? (
+            <div className="p-6 text-center rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-200 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
+              Abhi tak koi VVI paper generate nahi hua hai. Generate karne ke baad har subject ka paper yahan hamesha ke liye save ho jayega.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-96 overflow-y-auto pr-1">
+              {vviHistory.map((item) => {
+                const isSelected = activeHistoryId === item.id;
+                const isDownloading = downloadingHistoryId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className={`p-3.5 rounded-xl border flex flex-col justify-between gap-3 ${
+                      isSelected
+                        ? 'bg-indigo-50/70 dark:bg-indigo-950/35 border-indigo-500'
+                        : 'bg-slate-50/70 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                          {item.board} · Class {item.classLevel} · {item.subject}
+                        </span>
+                        <span className="text-[10px] font-mono-tabular text-slate-500 dark:text-slate-400 shrink-0">
+                          {formatDateTime(item.createdAt)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                        {item.chapterLabel} · {item.questionCount} Questions · {item.totalMarks}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleViewFromHistory(item)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        Dekhein
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isDownloading}
+                        onClick={() => handleDownloadVectorPdf(item.paper, item.id)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors"
+                      >
+                        {isDownloading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        Download PDF
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Main Two-Zone Layout */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -692,17 +939,31 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
             type="button"
             onClick={() => handleGenerate(false)}
             disabled={generating}
-            className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors"
+            className={`w-full py-3 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors disabled:opacity-60 ${
+              hasVviAccess
+                ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                : 'bg-slate-900 dark:bg-amber-600 hover:opacity-95 text-white'
+            }`}
           >
             {generating ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 2027 Board High-Chance (85%+) Questions Analyze Ho Rahe Hain...
               </>
-            ) : (
+            ) : !user ? (
+              <>
+                <LogIn className="w-4 h-4" />
+                Google Sign In Karein (VVI Pro Required)
+              </>
+            ) : hasVviAccess ? (
               <>
                 <Sparkles className="w-4 h-4" />
-                Generate Top {questionCount} (2027 Exam) Questions
+                Generate Top {questionCount} Questions (1 Credit Use Hoga)
+              </>
+            ) : (
+              <>
+                <Lock className="w-4 h-4 text-amber-300" />
+                VVI Pro Plan Lein (₹{vvi1Price} / ₹{vvi6Price}) — 1 Subject = 1 Baar
               </>
             )}
           </button>
@@ -808,7 +1069,7 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
                   <BrandThemeSelector
                     selectedThemeId={branding.themePresetId}
                     customBrandTheme={branding.customBrandTheme}
-                    isProActive={isProActive}
+                    isProActive={hasPaidVviAccess}
                     hasCustomBgImage={Boolean(branding.customPageUrl)}
                     customMode="gallery"
                     customPageUrl={branding.customPageUrl}
@@ -889,7 +1150,7 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
 
             <button
               type="button"
-              onClick={handleDownloadVectorPdf}
+              onClick={() => handleDownloadVectorPdf()}
               disabled={exportingPdf || !paper || paper.questions.length === 0}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold shadow-sm transition-colors whitespace-nowrap"
             >
@@ -1129,6 +1390,64 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
                   100% Vector Selectable PDF (Devanagari + Nastaliq Urdu)
                 </span>
               </div>
+
+              {vviHistory.length > 0 && (
+                <div className="pt-4 mt-4 border-t border-slate-200 dark:border-slate-800 text-left space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                      <History className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                      Aapke Saved VVI History Papers ({vviHistory.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowHistoryPanel(true)}
+                      className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                    >
+                      All History →
+                    </button>
+                  </div>
+                  <div className="space-y-2">
+                    {vviHistory.slice(0, 3).map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {item.board} Class {item.classLevel} · {item.subject}
+                          </p>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {item.chapterLabel} · {item.questionCount} Qs · {formatDateTime(item.createdAt)}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleViewFromHistory(item)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold"
+                          >
+                            <Eye className="w-3 h-3" />
+                            Dekhein
+                          </button>
+                          <button
+                            type="button"
+                            disabled={downloadingHistoryId === item.id}
+                            onClick={() => handleDownloadVectorPdf(item.paper, item.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-[11px] font-semibold"
+                          >
+                            {downloadingHistoryId === item.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Download className="w-3 h-3" />
+                            )}
+                            PDF
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

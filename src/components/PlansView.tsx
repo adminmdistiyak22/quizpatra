@@ -1,8 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { User } from 'firebase/auth';
-import { ArrowLeft, Check, Copy, Crown, QrCode, Send, ShieldCheck } from 'lucide-react';
-import { PLAN_META } from '../constants/themes';
-import { formatDateTime, isPlanActive, submitPaymentRequest } from '../firebase';
+import { ArrowLeft, BookOpen, Check, Copy, Crown, QrCode, Send, ShieldCheck, Sparkles } from 'lucide-react';
+import {
+  getPlanPrice,
+  PLAN_META,
+  REGULAR_PLAN_IDS,
+  VVI_PLAN_CREDITS,
+  VVI_PLAN_IDS,
+} from '../constants/themes';
+import { formatDateTime, getUserVviCredits, isPlanActive, submitPaymentRequest } from '../firebase';
 import { useExpiryClock } from '../hooks/useExpiryClock';
 import { AppConfig, PaidPlanId, PaymentRequest, UserProfile } from '../types';
 
@@ -11,6 +17,7 @@ interface PlansViewProps {
   user: User | null;
   profile: UserProfile | null;
   userPayments: PaymentRequest[];
+  initialPlanId?: PaidPlanId;
   onSignIn: () => Promise<void>;
   onBack: () => void;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -37,6 +44,11 @@ const getComparisonRows = (siteName: string, appConfig: AppConfig) => {
 
   return [
     { feature: 'Unlimited MCQ Quiz Creation & Bulk Paste', free: 'Included', pro: 'Included' },
+    {
+      feature: 'Board VVI / PYQ (2027 High-Chance Questions)',
+      free: 'Locked (VVI Plan Required)',
+      pro: `₹${getPlanPrice(appConfig, 'vvi1')} (1 Sub) / ₹${getPlanPrice(appConfig, 'vvi6')} (5+1 Free) · History Saved`,
+    },
     ...(photoRow ? [photoRow] : []),
     ...(notesRow ? [notesRow] : []),
     { feature: 'YouTube (16:9) & Shorts (9:16) Video Export', free: 'Included', pro: 'Included' },
@@ -54,30 +66,30 @@ export const PlansView: React.FC<PlansViewProps> = ({
   user,
   profile,
   userPayments,
+  initialPlanId,
   onSignIn,
   onBack,
   onNotify,
 }) => {
-  const [selectedPlan, setSelectedPlan] = useState<PaidPlanId>('1month');
+  const [selectedPlan, setSelectedPlan] = useState<PaidPlanId>(initialPlanId || '1month');
   const [utrNumber, setUtrNumber] = useState('');
   const [phone, setPhone] = useState(profile?.phone || '');
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (initialPlanId) {
+      setSelectedPlan(initialPlanId);
+    }
+  }, [initialPlanId]);
 
   const siteName = (appConfig.siteName || '').trim() || 'QuizPatra';
   const COMPARISON_ROWS = getComparisonRows(siteName, appConfig);
   const planExpiryList = useMemo(() => [profile?.planExpiryMs], [profile?.planExpiryMs]);
   const nowMs = useExpiryClock(planExpiryList);
   const proActive = isPlanActive(profile, nowMs);
+  const vviCredits = getUserVviCredits(profile);
 
-  const planPrices: Record<PaidPlanId, number> = {
-    '1day': appConfig.plan1DayPrice,
-    '7days': appConfig.plan7DaysPrice,
-    '1month': appConfig.plan1MonthPrice,
-    '6months': appConfig.plan6MonthsPrice,
-    '1year': appConfig.plan1YearPrice,
-  };
-
-  const selectedAmount = planPrices[selectedPlan];
+  const selectedAmount = getPlanPrice(appConfig, selectedPlan);
   const selectedMeta = PLAN_META[selectedPlan];
 
   const handleCopyUpi = () => {
@@ -158,49 +170,137 @@ export const PlansView: React.FC<PlansViewProps> = ({
                 Last plan ({profile.planId}) expired on {formatDateTime(profile.planExpiryMs)}
               </div>
             )}
+            <div className="pt-1 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between gap-3 text-[11px]">
+              <span className="text-slate-500 dark:text-slate-400">Board VVI Credits:</span>
+              <span
+                className={`font-bold font-mono-tabular ${
+                  vviCredits > 0 ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                {vviCredits} Subject{vviCredits === 1 ? '' : 's'} Left
+              </span>
+            </div>
           </div>
         )}
       </div>
 
-      {/* 5 Plan Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-        {(Object.keys(PLAN_META) as PaidPlanId[]).map((pid) => {
-          const meta = PLAN_META[pid];
-          const price = planPrices[pid];
-          const active = selectedPlan === pid;
-          return (
-            <button
-              key={pid}
-              type="button"
-              onClick={() => setSelectedPlan(pid)}
-              className={`p-4 rounded-xl border text-left flex flex-col justify-between transition-colors ${
-                active
-                  ? 'bg-indigo-50/70 dark:bg-indigo-950/35 border-indigo-600 ring-2 ring-indigo-500/20'
-                  : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
-              }`}
-            >
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    {meta.label}
-                  </span>
-                  {meta.tag && (
-                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
-                      {meta.tag}
+      {/* Dedicated Board VVI / PYQ Pro Plans */}
+      <div className="bg-indigo-50/70 dark:bg-indigo-950/25 border border-indigo-200 dark:border-indigo-800/80 rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <BookOpen className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
+              Board VVI / PYQ Pro Plans (1 Subject = 1 Baar)
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
+              Board VVI / PYQ sirf VVI Pro Plan par chalega. Ek baar generate karne ke baad aapka VVI paper hamesha{' '}
+              <strong>History</strong> me save rahega jahan se kabhi bhi dekh aur PDF download kar sakte hain.
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 text-[11px] font-bold">
+            5 Subjects par 1 Subject FREE!
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {VVI_PLAN_IDS.map((pid) => {
+            const meta = PLAN_META[pid];
+            const price = getPlanPrice(appConfig, pid);
+            const credits = VVI_PLAN_CREDITS[pid];
+            const active = selectedPlan === pid;
+            return (
+              <button
+                key={pid}
+                type="button"
+                onClick={() => setSelectedPlan(pid)}
+                className={`p-4 sm:p-5 rounded-xl border text-left flex flex-col justify-between transition-all ${
+                  active
+                    ? 'bg-white dark:bg-slate-900 border-indigo-600 ring-2 ring-indigo-500/25 shadow-sm'
+                    : 'bg-white/90 dark:bg-slate-800/90 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                }`}
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
+                      {meta.label}
                     </span>
-                  )}
+                    {meta.tag ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-[11px] font-bold">
+                        <Sparkles className="w-3 h-3" />
+                        {meta.tag}
+                      </span>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                        Single Subject
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-baseline gap-2.5">
+                    <span className="text-2xl sm:text-3xl font-extrabold font-mono-tabular text-slate-900 dark:text-slate-100">
+                      ₹{price}
+                    </span>
+                    <span className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                      ({credits === 1 ? '1 Subject · 1 Time Use' : '5 Paid + 1 Free = 6 Subjects'})
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">{meta.audience}</p>
                 </div>
-                <div className="text-2xl font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
-                  ₹{price}
+                <div className="mt-3 pt-3 border-t border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between text-[11px] font-semibold">
+                  <span className="text-slate-500 dark:text-slate-400">{meta.durationText}</span>
+                  <span className={active ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-500 dark:text-slate-400'}>
+                    {active ? 'Selected ✓' : 'Select Karein →'}
+                  </span>
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">{meta.durationText}</p>
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-300 mt-4 pt-3 border-t border-slate-200/80 dark:border-slate-700/80">
-                {meta.audience}
-              </p>
-            </button>
-          );
-        })}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 5 Studio Pro Plan Cards (Watermark Removal & Unlimited Video/PDF) */}
+      <div className="space-y-3">
+        <h2 className="text-sm font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+          Studio Pro Plans (Watermark Removal, Custom Logo &amp; Video/PDF)
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+          {REGULAR_PLAN_IDS.map((pid) => {
+            const meta = PLAN_META[pid];
+            const price = getPlanPrice(appConfig, pid);
+            const active = selectedPlan === pid;
+            return (
+              <button
+                key={pid}
+                type="button"
+                onClick={() => setSelectedPlan(pid)}
+                className={`p-4 rounded-xl border text-left flex flex-col justify-between transition-colors ${
+                  active
+                    ? 'bg-indigo-50/70 dark:bg-indigo-950/35 border-indigo-600 ring-2 ring-indigo-500/20'
+                    : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-indigo-400'
+                }`}
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                      {meta.label}
+                    </span>
+                    {meta.tag && (
+                      <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        {meta.tag}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-2xl font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
+                    ₹{price}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{meta.durationText}</p>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-4 pt-3 border-t border-slate-200/80 dark:border-slate-700/80">
+                  {meta.audience}
+                </p>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* UPI Payment Checkout + Instructions */}

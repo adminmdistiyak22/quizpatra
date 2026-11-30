@@ -1,4 +1,13 @@
-import { AppConfig, PaidPlanId, QuizQuestion, StudioSettings, ThemePreset, TopicNoteDocument } from '../types';
+import {
+  AppConfig,
+  PaidPlanId,
+  QuizQuestion,
+  RegularPaidPlanId,
+  StudioSettings,
+  ThemePreset,
+  TopicNoteDocument,
+  VviPlanId,
+} from '../types';
 
 export const ADMIN_EMAIL = 'adminmdistiyak22@gmail.com';
 
@@ -40,6 +49,8 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   plan1MonthPrice: 199,
   plan6MonthsPrice: 999,
   plan1YearPrice: 1799,
+  planVvi1Price: 29,
+  planVvi6Price: 99,
   upiId: 'quizpatra@upi',
   upiMerchantName: 'QuizPatra Studio',
   upiQrUrl: '',
@@ -61,7 +72,45 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   notesPdfProOnly: false,
 };
 
-export const PLAN_DURATION_DAYS: Record<PaidPlanId, number> = {
+export const REGULAR_PLAN_IDS: RegularPaidPlanId[] = [
+  '1day',
+  '7days',
+  '1month',
+  '6months',
+  '1year',
+];
+
+export const VVI_PLAN_IDS: VviPlanId[] = ['vvi1', 'vvi6'];
+
+export const VVI_PLAN_CREDITS: Record<VviPlanId, number> = {
+  vvi1: 1,
+  vvi6: 6, // 5 Subjects + 1 Subject Free
+};
+
+export function isVviPlanId(planId: string): planId is VviPlanId {
+  return planId === 'vvi1' || planId === 'vvi6';
+}
+
+export function getPlanPrice(appConfig: AppConfig, planId: PaidPlanId): number {
+  switch (planId) {
+    case '1day':
+      return appConfig.plan1DayPrice;
+    case '7days':
+      return appConfig.plan7DaysPrice;
+    case '1month':
+      return appConfig.plan1MonthPrice;
+    case '6months':
+      return appConfig.plan6MonthsPrice;
+    case '1year':
+      return appConfig.plan1YearPrice;
+    case 'vvi1':
+      return Math.max(1, Number(appConfig.planVvi1Price ?? 29));
+    case 'vvi6':
+      return Math.max(1, Number(appConfig.planVvi6Price ?? 99));
+  }
+}
+
+export const PLAN_DURATION_DAYS: Record<RegularPaidPlanId, number> = {
   '1day': 1,
   '7days': 7,
   '1month': 30,
@@ -99,6 +148,17 @@ export const PLAN_META: Record<
     durationText: '365 Days Full Access',
     audience: 'For full-time coaching academies',
     tag: 'Best Value',
+  },
+  vvi1: {
+    label: '1 Subject VVI Pack',
+    durationText: '1 Subject · 1 Time Use',
+    audience: 'Koi bhi 1 subject ka Board VVI/PYQ paper (History me save)',
+  },
+  vvi6: {
+    label: '5 + 1 Free VVI Pack',
+    durationText: '6 Subjects Total · 1 Time Each',
+    audience: '5 subject ke price me 1 subject FREE (History me save)',
+    tag: '5+1 Free Offer',
   },
 };
 

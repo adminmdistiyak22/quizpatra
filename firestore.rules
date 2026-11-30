@@ -49,6 +49,7 @@ service cloud.firestore {
         'siteName', 'siteLogoUrl',
         'shareImageUrl', 'shareTitle', 'shareDescription',
         'plan1DayPrice', 'plan7DaysPrice', 'plan1MonthPrice', 'plan6MonthsPrice', 'plan1YearPrice',
+        'planVvi1Price', 'planVvi6Price',
         'upiId', 'upiMerchantName', 'upiQrUrl', 'watermarkText', 'watermarkLogoUrl',
         'watermarkOpacity', 'watermarkEnabled', 'youtubeUrl', 'facebookUrl', 'telegramUrl',
         'instagramUrl', 'tutorialVideoUrl', 'supportEmail', 'announcementText',
@@ -65,6 +66,8 @@ service cloud.firestore {
       data.plan1MonthPrice is number && data.plan1MonthPrice >= 1 && data.plan1MonthPrice <= 100000 &&
       data.plan6MonthsPrice is number && data.plan6MonthsPrice >= 1 && data.plan6MonthsPrice <= 100000 &&
       data.plan1YearPrice is number && data.plan1YearPrice >= 1 && data.plan1YearPrice <= 500000 &&
+      (!('planVvi1Price' in data) || (data.planVvi1Price is number && data.planVvi1Price >= 1 && data.planVvi1Price <= 100000)) &&
+      (!('planVvi6Price' in data) || (data.planVvi6Price is number && data.planVvi6Price >= 1 && data.planVvi6Price <= 100000)) &&
       data.upiId is string && data.upiId.size() <= 120 &&
       data.upiMerchantName is string && data.upiMerchantName.size() <= 100 &&
       (!('upiQrUrl' in data) || (data.upiQrUrl is string && data.upiQrUrl.size() <= 350000)) &&
@@ -104,7 +107,7 @@ service cloud.firestore {
 
     function isValidUser(data, userId) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'planId', 'planExpiryMs', 'createdAt', 'lastLoginAt']) &&
-      data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'phone', 'channelName', 'role', 'profileCompleted', 'planId', 'planExpiryMs', 'createdAt', 'lastLoginAt']) &&
+      data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'phone', 'channelName', 'role', 'profileCompleted', 'planId', 'planExpiryMs', 'vviCredits', 'createdAt', 'lastLoginAt']) &&
       data.uid == userId &&
       data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
       data.displayName is string && data.displayName.size() <= 120 &&
@@ -113,10 +116,27 @@ service cloud.firestore {
       (!('channelName' in data) || (data.channelName is string && data.channelName.size() <= 100)) &&
       (!('role' in data) || (data.role is string && data.role.size() <= 40)) &&
       (!('profileCompleted' in data) || data.profileCompleted is bool) &&
-      data.planId in ['free', '1day', '7days', '1month', '6months', '1year'] &&
+      data.planId in ['free', '1day', '7days', '1month', '6months', '1year', 'vvi1', 'vvi6'] &&
       data.planExpiryMs is number && data.planExpiryMs >= 0 &&
+      (!('vviCredits' in data) || (data.vviCredits is int && data.vviCredits >= 0 && data.vviCredits <= 10000)) &&
       data.createdAt is timestamp &&
       data.lastLoginAt is timestamp;
+    }
+
+    function isValidVviHistory(data, userId, historyId) {
+      return data.keys().hasAll(['id', 'ownerId', 'board', 'classLevel', 'subject', 'chapterLabel', 'totalMarks', 'questionCount', 'paper', 'createdAt']) &&
+      data.keys().hasOnly(['id', 'ownerId', 'board', 'classLevel', 'subject', 'chapterLabel', 'totalMarks', 'questionCount', 'paper', 'createdAt']) &&
+      data.id == historyId &&
+      data.ownerId == userId &&
+      data.board is string && data.board.size() >= 1 && data.board.size() <= 40 &&
+      data.classLevel is string && data.classLevel.size() >= 1 && data.classLevel.size() <= 10 &&
+      data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 40 &&
+      data.chapterLabel is string && data.chapterLabel.size() >= 1 && data.chapterLabel.size() <= 200 &&
+      data.totalMarks is string && data.totalMarks.size() >= 1 && data.totalMarks.size() <= 40 &&
+      data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 50 &&
+      data.paper is map &&
+      data.paper.questions is list && data.paper.questions.size() >= 1 && data.paper.questions.size() <= 50 &&
+      data.createdAt is timestamp;
     }
 
     function isValidQuiz(data, userId, quizId) {
@@ -140,7 +160,7 @@ service cloud.firestore {
       data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 180 &&
       data.userName is string && data.userName.size() <= 120 &&
       (!('phone' in data) || (data.phone is string && data.phone.size() <= 25)) &&
-      data.planId in ['1day', '7days', '1month', '6months', '1year'] &&
+      data.planId in ['1day', '7days', '1month', '6months', '1year', 'vvi1', 'vvi6'] &&
       data.planLabel is string && data.planLabel.size() >= 1 && data.planLabel.size() <= 60 &&
       data.amount is number && data.amount >= 1 && data.amount <= 500000 &&
       data.utrNumber is string && data.utrNumber.size() >= 6 && data.utrNumber.size() <= 40 && data.utrNumber.matches('^[a-zA-Z0-9_\\-]+$') &&
@@ -230,6 +250,7 @@ service cloud.firestore {
         isValidUser(incoming(), userId) &&
         incoming().planId == 'free' &&
         incoming().planExpiryMs == 0 &&
+        (!('vviCredits' in incoming()) || incoming().vviCredits == 0) &&
         incoming().createdAt == request.time &&
         incoming().lastLoginAt == request.time;
       allow update: if isValidId(userId) && isVerifiedUser() && isValidUser(incoming(), userId) &&
@@ -241,7 +262,16 @@ service cloud.firestore {
             incoming().planId == existing().planId &&
             incoming().planExpiryMs == existing().planExpiryMs &&
             incoming().lastLoginAt == request.time &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'phone', 'channelName', 'role', 'profileCompleted', 'lastLoginAt']))
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'phone', 'channelName', 'role', 'profileCompleted', 'lastLoginAt'])) ||
+          (isOwner(userId) &&
+            incoming().planId == existing().planId &&
+            incoming().planExpiryMs == existing().planExpiryMs &&
+            'vviCredits' in existing() &&
+            existing().vviCredits is int &&
+            existing().vviCredits >= 1 &&
+            incoming().vviCredits == existing().vviCredits - 1 &&
+            incoming().lastLoginAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['vviCredits', 'lastLoginAt']))
         );
       allow delete: if false;
 
@@ -259,6 +289,17 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time;
         allow delete: if isValidId(userId) && isValidId(quizId) && isVerifiedUser() && isOwner(userId);
+      }
+
+      match /vviHistory/{historyId} {
+        allow get: if isValidId(userId) && isValidId(historyId) && isVerifiedUser() && isOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedUser() && isOwner(userId);
+        allow create: if isValidId(userId) && isValidId(historyId) && isVerifiedUser() && isOwner(userId) &&
+          isValidVviHistory(incoming(), userId, historyId) &&
+          incoming().createdAt == request.time &&
+          getAfter(/databases/$(database)/documents/users/$(userId)).data.vviCredits == get(/databases/$(database)/documents/users/$(userId)).data.vviCredits - 1;
+        allow update: if false;
+        allow delete: if false;
       }
     }
 

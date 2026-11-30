@@ -25,7 +25,10 @@ import {
 import {
   DEFAULT_SHARE_DESCRIPTION,
   DEFAULT_SHARE_TITLE,
+  getPlanPrice,
+  isVviPlanId,
   PLAN_META,
+  VVI_PLAN_CREDITS,
 } from '../constants/themes';
 import {
   approvePaymentRequest,
@@ -39,6 +42,7 @@ import {
   fetchAppConfigOnce,
   formatDateTime,
   getTodayDateKey,
+  getUserVviCredits,
   isPlanActive,
   makeSafeId,
   rejectPaymentRequest,
@@ -50,6 +54,7 @@ import {
   subscribeDailyStats,
   updateSupportTicket,
   updateUserPlanManual,
+  updateUserVviCreditsManual,
   upsertDynamicPage,
 } from '../firebase';
 import { useExpiryClock } from '../hooks/useExpiryClock';
@@ -296,11 +301,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleApprove = async (req: PaymentRequest) => {
     try {
-      const expiryMs = await approvePaymentRequest(req);
-      onNotify(
-        'success',
-        `${req.userEmail} ka ${req.planLabel} approve & active ho gaya! (Expires: ${formatDateTime(expiryMs)})`
-      );
+      const result = await approvePaymentRequest(req);
+      if (isVviPlanId(req.planId)) {
+        onNotify(
+          'success',
+          `${req.userEmail} ka ${req.planLabel} approve ho gaya! (+${VVI_PLAN_CREDITS[req.planId]} VVI Credits · Total: ${result})`
+        );
+      } else {
+        onNotify(
+          'success',
+          `${req.userEmail} ka ${req.planLabel} approve & active ho gaya! (Expires: ${formatDateTime(result)})`
+        );
+      }
     } catch {
       onNotify('error', 'Approve karne me error aaya.');
     }
@@ -317,15 +329,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleManualPlanChange = async (userId: string, planId: PlanId) => {
     try {
-      const expiryMs = await updateUserPlanManual(userId, planId);
-      onNotify(
-        'success',
-        planId === 'free'
-          ? 'User plan Free par set ho gaya.'
-          : `User plan update ho gaya (${planId}) · Expires: ${formatDateTime(expiryMs)}`
-      );
+      const result = await updateUserPlanManual(userId, planId);
+      if (isVviPlanId(planId)) {
+        onNotify(
+          'success',
+          `+${VVI_PLAN_CREDITS[planId]} VVI Subject Credit add ho gaya! (Total Credits: ${result})`
+        );
+      } else {
+        onNotify(
+          'success',
+          planId === 'free'
+            ? 'User plan Free par set ho gaya.'
+            : `User plan update ho gaya (${planId}) · Expires: ${formatDateTime(result)}`
+        );
+      }
     } catch {
       onNotify('error', 'Plan update failed.');
+    }
+  };
+
+  const handleManualVviCreditAction = async (
+    userId: string,
+    email: string,
+    action: { mode: 'add' | 'set'; value: number }
+  ) => {
+    try {
+      const total = await updateUserVviCreditsManual(userId, action);
+      onNotify(
+        'success',
+        action.mode === 'set'
+          ? `${email} ke VVI credits ${total} par set ho gaye.`
+          : `${email} ko +${action.value} VVI Credit mil gaya! (Total: ${total})`
+      );
+    } catch {
+      onNotify('error', 'VVI credit update failed.');
     }
   };
 
@@ -346,12 +383,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
     setApplyingQuickPro(true);
     try {
-      const expiryMs = await updateUserPlanManual(matched.uid, quickProPlan);
+      const result = await updateUserPlanManual(matched.uid, quickProPlan);
       onNotify(
         'success',
         quickProPlan === 'free'
           ? `${matched.email} ka Pro plan revoke kar diya gaya.`
-          : `${matched.email} par ${quickProPlan.toUpperCase()} plan activate ho gaya! (Expires: ${formatDateTime(expiryMs)})`
+          : isVviPlanId(quickProPlan)
+          ? `${matched.email} ko +${VVI_PLAN_CREDITS[quickProPlan]} VVI Credits mil gaye! (Total: ${result})`
+          : `${matched.email} par ${quickProPlan.toUpperCase()} plan activate ho gaya! (Expires: ${formatDateTime(result)})`
       );
       setQuickProEmail('');
     } catch {
@@ -833,7 +872,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   >
                     {(Object.keys(PLAN_META) as PaidPlanId[]).map((pid) => (
                       <option key={pid} value={pid}>
-                        {PLAN_META[pid].label} (₹{Number(appConfig[`plan${pid === '1day' ? '1Day' : pid === '7days' ? '7Days' : pid === '1month' ? '1Month' : pid === '6months' ? '6Months' : '1Year'}Price` as keyof AppConfig] || 0)})
+                        {PLAN_META[pid].label} (₹{getPlanPrice(appConfig, pid)})
                       </option>
                     ))}
                     <option value="free">Free (Revoke Pro)</option>
@@ -895,8 +934,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 Expired ({u.planId.toUpperCase()}): {formatDateTime(u.planExpiryMs)}
                               </div>
                             ) : null}
+                            <div className="text-[11px] font-mono-tabular mt-0.5 text-indigo-300">
+                              VVI Credits: {getUserVviCredits(u)}
+                            </div>
                           </td>
-                          <td className="py-3 px-4 text-right">
+                          <td className="py-3 px-4 text-right space-y-1.5">
                             <select
                               value={active ? u.planId : 'free'}
                               onChange={(e) => handleManualPlanChange(u.uid, e.target.value as PlanId)}
@@ -909,6 +951,37 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 </option>
                               ))}
                             </select>
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleManualVviCreditAction(u.uid, u.email, { mode: 'add', value: 1 })
+                                }
+                                className="px-2 py-1 text-[10px] font-semibold bg-indigo-600/25 hover:bg-indigo-600/45 border border-indigo-500/40 text-indigo-200 rounded"
+                              >
+                                +1 VVI
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleManualVviCreditAction(u.uid, u.email, { mode: 'add', value: 6 })
+                                }
+                                className="px-2 py-1 text-[10px] font-semibold bg-emerald-600/25 hover:bg-emerald-600/45 border border-emerald-500/40 text-emerald-200 rounded"
+                              >
+                                +6 VVI
+                              </button>
+                              {getUserVviCredits(u) > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleManualVviCreditAction(u.uid, u.email, { mode: 'set', value: 0 })
+                                  }
+                                  className="px-2 py-1 text-[10px] font-semibold bg-rose-600/20 hover:bg-rose-600/40 border border-rose-500/40 text-rose-200 rounded"
+                                >
+                                  0
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1709,18 +1782,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </h3>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {[
-                    { key: 'plan1DayPrice', label: '1 Day (₹)' },
-                    { key: 'plan7DaysPrice', label: '7 Days (₹)' },
-                    { key: 'plan1MonthPrice', label: '1 Month (₹)' },
-                    { key: 'plan6MonthsPrice', label: '6 Months (₹)' },
-                    { key: 'plan1YearPrice', label: '1 Year (₹)' },
+                    { key: 'plan1DayPrice', label: '1 Day (₹)', fallback: 15 },
+                    { key: 'plan7DaysPrice', label: '7 Days (₹)', fallback: 79 },
+                    { key: 'plan1MonthPrice', label: '1 Month (₹)', fallback: 199 },
+                    { key: 'plan6MonthsPrice', label: '6 Months (₹)', fallback: 999 },
+                    { key: 'plan1YearPrice', label: '1 Year (₹)', fallback: 1799 },
+                    { key: 'planVvi1Price', label: 'VVI 1 Subject (₹)', fallback: 29 },
+                    { key: 'planVvi6Price', label: 'VVI 5+1 Free (₹)', fallback: 99 },
                   ].map((item) => (
                     <div key={item.key}>
                       <label className="block text-xs text-slate-300 mb-1">{item.label}</label>
                       <input
                         type="number"
                         min={1}
-                        value={Number(draftConfig[item.key as keyof AppConfig] || 0)}
+                        value={Number(draftConfig[item.key as keyof AppConfig] ?? item.fallback)}
                         onChange={(e) =>
                           setDraftConfig((c) => ({ ...c, [item.key]: Number(e.target.value) }))
                         }

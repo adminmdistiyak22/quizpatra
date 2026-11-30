@@ -19,9 +19,13 @@ export type AspectRatioMode = '16:9' | '9:16';
 
 export type SlideTransitionType = 'slide' | 'fade' | 'zoom' | 'wipe' | 'none';
 
-export type PlanId = 'free' | '1day' | '7days' | '1month' | '6months' | '1year';
+export type RegularPaidPlanId = '1day' | '7days' | '1month' | '6months' | '1year';
 
-export type PaidPlanId = Exclude<PlanId, 'free'>;
+export type VviPlanId = 'vvi1' | 'vvi6';
+
+export type PaidPlanId = RegularPaidPlanId | VviPlanId;
+
+export type PlanId = 'free' | PaidPlanId;
 
 export interface CustomBrandTheme {
   accentColor: string;
@@ -79,6 +83,8 @@ export interface AppConfig {
   plan1MonthPrice: number;
   plan6MonthsPrice: number;
   plan1YearPrice: number;
+  planVvi1Price?: number;
+  planVvi6Price?: number;
   upiId: string;
   upiMerchantName: string;
   upiQrUrl?: string;
@@ -125,6 +131,7 @@ export interface UserProfile {
   profileCompleted?: boolean;
   planId: PlanId;
   planExpiryMs: number;
+  vviCredits?: number;
   createdAt?: unknown;
   lastLoginAt?: unknown;
 }
@@ -255,4 +262,17 @@ export interface BoardVviPaper {
   medium: BoardLanguageMedium;
   questions: BoardVviQuestion[];
   generatedAtIso: string;
+}
+
+export interface SavedVviHistory {
+  id: string;
+  ownerId: string;
+  board: BoardName;
+  classLevel: BoardClassLevel;
+  subject: BoardSubject;
+  chapterLabel: string;
+  totalMarks: string;
+  questionCount: number;
+  paper: BoardVviPaper;
+  createdAt?: unknown;
 }

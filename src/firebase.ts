@@ -28,11 +28,14 @@ import firebaseConfig from '../firebase-applet-config.json';
 import {
   ADMIN_EMAIL,
   DEFAULT_APP_CONFIG,
+  isVviPlanId,
   normalizeSharePreviewFields,
   PLAN_DURATION_DAYS,
+  VVI_PLAN_CREDITS,
 } from './constants/themes';
 import {
   AppConfig,
+  BoardVviPaper,
   DailyStats,
   DynamicPage,
   PaidPlanId,
@@ -40,6 +43,7 @@ import {
   PlanId,
   QuizQuestion,
   SavedQuiz,
+  SavedVviHistory,
   StudioSettings,
   SupportTicket,
   UserProfile,
@@ -121,10 +125,17 @@ export function isAdminUser(user: User | null): boolean {
 
 export function isPlanActive(profile: UserProfile | null, nowMs: number = Date.now()): boolean {
   if (!profile) return false;
-  if (!profile.planId || profile.planId === 'free') return false;
+  if (!profile.planId || profile.planId === 'free' || isVviPlanId(profile.planId)) return false;
   const expiryMs = Number(profile.planExpiryMs);
   if (!Number.isFinite(expiryMs) || expiryMs <= 0) return false;
   return expiryMs > nowMs;
+}
+
+export function getUserVviCredits(profile: UserProfile | null): number {
+  if (!profile) return 0;
+  const raw = Number(profile.vviCredits);
+  if (!Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.floor(raw);
 }
 
 export function makeSafeId(prefix = 'id'): string {
@@ -170,6 +181,7 @@ export async function syncUserProfileOnLogin(
         profileCompleted: false,
         planId: 'free',
         planExpiryMs: 0,
+        vviCredits: 0,
         createdAt: serverTimestamp(),
         lastLoginAt: serverTimestamp(),
       });
@@ -280,6 +292,8 @@ export async function saveAppConfig(config: AppConfig): Promise<void> {
       plan1MonthPrice: Math.max(1, Math.min(100000, Math.round(Number(config.plan1MonthPrice) || 199))),
       plan6MonthsPrice: Math.max(1, Math.min(100000, Math.round(Number(config.plan6MonthsPrice) || 999))),
       plan1YearPrice: Math.max(1, Math.min(500000, Math.round(Number(config.plan1YearPrice) || 1799))),
+      planVvi1Price: Math.max(1, Math.min(100000, Math.round(Number(config.planVvi1Price) || 29))),
+      planVvi6Price: Math.max(1, Math.min(100000, Math.round(Number(config.planVvi6Price) || 99))),
       upiId: (config.upiId || '').trim().slice(0, 120) || 'quizpatra@upi',
       upiMerchantName: (config.upiMerchantName || '').trim().slice(0, 100) || 'QuizPatra Studio',
       upiQrUrl: (config.upiQrUrl || '').slice(0, 350000),
@@ -502,6 +516,129 @@ export async function deleteQuizFromCloud(uid: string, quizId: string): Promise<
   }
 }
 
+export function subscribeUserVviHistory(
+  uid: string,
+  onData: (items: SavedVviHistory[]) => void
+): () => void {
+  const path = `users/${uid}/vviHistory`;
+  const q = query(collection(db, 'users', uid, 'vviHistory'), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => d.data() as SavedVviHistory));
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function saveVviHistoryAndConsumeCredit(
+  uid: string,
+  paper: BoardVviPaper
+): Promise<SavedVviHistory> {
+  const userRef = doc(db, 'users', uid);
+  const historyId = makeSafeId('vvi');
+  const historyRef = doc(db, 'users', uid, 'vviHistory', historyId);
+  const path = `users/${uid}/vviHistory/${historyId}`;
+
+  try {
+    const userSnap = await getDoc(userRef);
+    const existingCredits =
+      userSnap.exists() && typeof userSnap.data().vviCredits === 'number'
+        ? Math.max(0, Math.floor(userSnap.data().vviCredits))
+        : 0;
+
+    if (existingCredits < 1) {
+      throw new Error(
+        'Aapke account me VVI Subject Credit nahi bacha hai. Kripya ₹29 (1 Subject) ya ₹99 (5+1 Free) Pro Plan lein.'
+      );
+    }
+
+    const cleanQuestions = (paper.questions || []).slice(0, 50).map((q, idx) => ({
+      id: String(q.id || `vvi_${idx + 1}`).slice(0, 64),
+      questionNumber: idx + 1,
+      questionType: String(q.questionType || 'Short').slice(0, 60),
+      questionText: String(q.questionText || '').slice(0, 2000),
+      ...(q.options
+        ? {
+            options: {
+              A: String(q.options.A || '').slice(0, 400),
+              B: String(q.options.B || '').slice(0, 400),
+              C: String(q.options.C || '').slice(0, 400),
+              D: String(q.options.D || '').slice(0, 400),
+            },
+          }
+        : {}),
+      marks: String(q.marks || '2 Marks').slice(0, 40),
+      chancePercent: Math.max(85, Math.min(99, Math.round(Number(q.chancePercent) || 90))),
+      chanceLabel: String(q.chanceLabel || '2027 me Aane ka Chance: 90%').slice(0, 120),
+      reason2027: String(q.reason2027 || '').slice(0, 600),
+      ...(q.topicTag ? { topicTag: String(q.topicTag).slice(0, 100) } : {}),
+    }));
+
+    if (cleanQuestions.length === 0) {
+      throw new Error('Generated VVI paper khali hai, isliye credit nahi kata gaya.');
+    }
+
+    const board = String(paper.board || 'Bihar Board').slice(0, 40) as BoardVviPaper['board'];
+    const classLevel = String(paper.classLevel || '10').slice(0, 10) as BoardVviPaper['classLevel'];
+    const subject = String(paper.subject || 'Physics').slice(0, 40) as BoardVviPaper['subject'];
+    const chapterLabel = String(paper.chapterLabel || 'All Chapters').slice(0, 200);
+    const totalMarks = String(paper.totalMarks || `${cleanQuestions.length} Marks`).slice(0, 40);
+
+    const cleanPaper: BoardVviPaper = {
+      id: String(paper.id || historyId).slice(0, 128),
+      board,
+      classLevel,
+      subject,
+      chapterLabel,
+      isAllChapters: Boolean(paper.isAllChapters),
+      totalMarks,
+      medium: paper.medium || 'auto',
+      questions: cleanQuestions,
+      generatedAtIso: String(paper.generatedAtIso || new Date().toISOString()).slice(0, 64),
+    };
+
+    const batch = writeBatch(db);
+    batch.update(userRef, {
+      vviCredits: existingCredits - 1,
+      lastLoginAt: serverTimestamp(),
+    });
+    batch.set(historyRef, {
+      id: historyId,
+      ownerId: uid,
+      board,
+      classLevel,
+      subject,
+      chapterLabel,
+      totalMarks,
+      questionCount: cleanQuestions.length,
+      paper: cleanPaper,
+      createdAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    return {
+      id: historyId,
+      ownerId: uid,
+      board,
+      classLevel,
+      subject,
+      chapterLabel,
+      totalMarks,
+      questionCount: cleanQuestions.length,
+      paper: cleanPaper,
+      createdAt: Date.now(),
+    };
+  } catch (error) {
+    if (error instanceof Error && !error.message.toLowerCase().includes('permission')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export function subscribeUserPayments(
   uid: string,
   onData: (payments: PaymentRequest[]) => void
@@ -578,6 +715,31 @@ export async function approvePaymentRequest(
   try {
     const userRef = doc(db, 'users', req.userId);
     const userSnap = await getDoc(userRef);
+    const batch = writeBatch(db);
+
+    batch.update(doc(db, 'paymentRequests', req.id), {
+      status: 'approved',
+      adminNote: adminNote.slice(0, 300),
+      updatedAt: serverTimestamp(),
+    });
+
+    if (isVviPlanId(req.planId)) {
+      const creditsToAdd = VVI_PLAN_CREDITS[req.planId];
+      const existingCredits =
+        userSnap.exists() && typeof userSnap.data().vviCredits === 'number'
+          ? Math.max(0, Math.floor(userSnap.data().vviCredits))
+          : 0;
+      const newCredits = Math.min(10000, existingCredits + creditsToAdd);
+      if (userSnap.exists()) {
+        batch.update(userRef, {
+          vviCredits: newCredits,
+          lastLoginAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+      return newCredits;
+    }
+
     const durationDays = PLAN_DURATION_DAYS[req.planId] || 1;
     const durationMs = durationDays * 24 * 60 * 60 * 1000;
     const rawExpiry =
@@ -588,12 +750,6 @@ export async function approvePaymentRequest(
     const baseTime = Math.max(Date.now(), currentExpiry);
     const newExpiryMs = baseTime + durationMs;
 
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'paymentRequests', req.id), {
-      status: 'approved',
-      adminNote: adminNote.slice(0, 300),
-      updatedAt: serverTimestamp(),
-    });
     if (userSnap.exists()) {
       batch.update(userRef, {
         planId: req.planId,
@@ -647,6 +803,12 @@ export async function updateUserPlanManual(
 ): Promise<number> {
   const path = `users/${userId}`;
   try {
+    if (isVviPlanId(planId)) {
+      return await updateUserVviCreditsManual(userId, {
+        mode: 'add',
+        value: VVI_PLAN_CREDITS[planId],
+      });
+    }
     let planExpiryMs = 0;
     if (planId !== 'free') {
       const days = customDays ?? PLAN_DURATION_DAYS[planId];
@@ -658,6 +820,32 @@ export async function updateUserPlanManual(
       lastLoginAt: serverTimestamp(),
     });
     return planExpiryMs;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUserVviCreditsManual(
+  userId: string,
+  action: { mode: 'add' | 'set'; value: number }
+): Promise<number> {
+  const path = `users/${userId}`;
+  try {
+    const userRef = doc(db, 'users', userId);
+    const snap = await getDoc(userRef);
+    const current =
+      snap.exists() && typeof snap.data().vviCredits === 'number'
+        ? Math.max(0, Math.floor(snap.data().vviCredits))
+        : 0;
+    const nextCredits =
+      action.mode === 'add'
+        ? Math.max(0, Math.min(10000, current + Math.round(action.value)))
+        : Math.max(0, Math.min(10000, Math.round(action.value)));
+    await updateDoc(userRef, {
+      vviCredits: nextCredits,
+      lastLoginAt: serverTimestamp(),
+    });
+    return nextCredits;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
