@@ -293,11 +293,23 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
       const timeoutMs = safeCount > 25 ? 70000 : 45000;
       const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (user) {
+        try {
+          const idToken = await user.getIdToken();
+          if (idToken) {
+            headers.Authorization = `Bearer ${idToken}`;
+          }
+        } catch {
+          // Proceed; server enforces auth when vviProRequired is active
+        }
+      }
+
       let res: Response;
       try {
         res = await fetch('/api/generate-vvi-questions', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify({
             board,
             classLevel,
@@ -318,6 +330,11 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
 
       const ctype = (res.headers.get('content-type') || '').toLowerCase();
       if (!ctype.includes('application/json')) {
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          throw new Error(
+            'Backend server abhi start/wake-up ho raha hai. 20-30 second intezar karke dubara try karein.'
+          );
+        }
         throw new Error(
           'Backend API server active nahi hai (Static hosting par AI features nahi chalte). Render par Web Service deploy karein aur GEMINI_API_KEY set karein.'
         );
@@ -325,6 +342,7 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
 
       const data = (await res.json().catch(() => ({}))) as {
         paper?: BoardVviPaper;
+        savedHistory?: SavedVviHistory;
         error?: string;
       };
 
@@ -335,7 +353,8 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
       }
 
       if (vviProRequired && user && user.emailVerified) {
-        const savedHistory = await saveVviHistoryAndConsumeCredit(user.uid, data.paper);
+        const savedHistory =
+          data.savedHistory || (await saveVviHistoryAndConsumeCredit(user.uid, data.paper));
         setPaper(savedHistory.paper);
         setActiveHistoryId(savedHistory.id);
         setShowHistoryPanel(false);

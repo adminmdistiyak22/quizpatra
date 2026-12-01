@@ -5,7 +5,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { buildVectorPdfBuffer } from './server/vectorPdfGenerator.ts';
+import {
+  commitVviHistoryAndConsumeCreditServer,
+  fetchServerAppConfig,
+  fetchUserEntitlementServer,
+  hasUserVviHistoryServer,
+  isAdminVerifiedUser,
+  verifyFirebaseIdToken,
+} from './server/firebaseServerAuth.ts';
+import type { UserEntitlement, VerifiedFirebaseUser } from './server/firebaseServerAuth.ts';
+import { buildVectorPdfResult } from './server/vectorPdfGenerator.ts';
 import type { VectorAppConfig, VectorPdfDocumentData } from './server/vectorPdfGenerator.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -53,8 +62,41 @@ interface RawNotesPayload {
 
 const ALLOWED_IMAGE_MIME = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const RATE_WINDOW_MS = 10 * 60 * 1000;
-const RATE_MAX_REQUESTS = 60;
+const RATE_MAX_REQUESTS = 30;
 const rateBuckets = new Map<string, number[]>();
+const freePdfPagesByKey = new Map<string, number>();
+const freeAiCallsByKey = new Map<string, number>();
+const vviInFlightUids = new Set<string>();
+
+function getTodayDateKeyServer(): string {
+  const now = new Date();
+  const istMs = now.getTime() + 330 * 60 * 1000;
+  const d = new Date(istMs);
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function getDailyMapCount(map: Map<string, number>, key: string): number {
+  const fullKey = `${getTodayDateKeyServer()}:${key}`;
+  return map.get(fullKey) || 0;
+}
+
+function addDailyMapCount(map: Map<string, number>, key: string, delta: number): number {
+  const today = getTodayDateKeyServer();
+  if (map.size > 4000) {
+    for (const k of map.keys()) {
+      if (!k.startsWith(`${today}:`)) {
+        map.delete(k);
+      }
+    }
+  }
+  const fullKey = `${today}:${key}`;
+  const next = (map.get(fullKey) || 0) + delta;
+  map.set(fullKey, next);
+  return next;
+}
 
 function getClientIp(req: Request): string {
   const fwd = req.headers['x-forwarded-for'];
@@ -66,6 +108,13 @@ function getClientIp(req: Request): string {
 
 function checkRateLimit(ip: string): boolean {
   const now = Date.now();
+  if (rateBuckets.size > 4000) {
+    for (const [k, list] of rateBuckets.entries()) {
+      if (list.every((ts) => now - ts >= RATE_WINDOW_MS)) {
+        rateBuckets.delete(k);
+      }
+    }
+  }
   const recent = (rateBuckets.get(ip) || []).filter((ts) => now - ts < RATE_WINDOW_MS);
   if (recent.length >= RATE_MAX_REQUESTS) {
     rateBuckets.set(ip, recent);
@@ -437,12 +486,51 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
     return;
   }
 
+  const serverCfg = await fetchServerAppConfig();
+  if (!serverCfg.aiPhotoScanEnabled) {
+    res.status(403).json({
+      error: 'Admin dwara AI Photo Scan / Generator abhi band kiya gaya hai.',
+    });
+    return;
+  }
+
+  const authUser = await verifyFirebaseIdToken(req.headers.authorization);
+  let entitlement: UserEntitlement | null = null;
+  if (authUser) {
+    try {
+      entitlement = await fetchUserEntitlementServer(authUser.uid, authUser.idToken);
+    } catch {
+      entitlement = null;
+    }
+  }
+
+  const serverIsPro = Boolean(entitlement?.isProActive);
+  if (serverCfg.aiPhotoProOnly && !serverIsPro) {
+    res.status(403).json({
+      error: 'AI Photo Scan / Generator abhi sirf Pro Plan users ke liye active hai.',
+    });
+    return;
+  }
+
+  const quotaKey = authUser ? `uid:${authUser.uid}` : `ip:${ip}`;
+  const serverAiMaxPerDay = Math.max(serverCfg.aiPhotoFreeDailyLimit * 6, 30);
+  if (!serverIsPro && getDailyMapCount(freeAiCallsByKey, quotaKey) >= serverAiMaxPerDay) {
+    res.status(429).json({
+      error: 'Aaj ki Free AI limit poori ho gayi hai. Unlimited AI use ke liye Pro Plan lein.',
+    });
+    return;
+  }
+
   const ai = getGenAiClient();
   if (!ai) {
     res.status(503).json({
       error: 'AI service key configure nahi hai. Settings > Secrets panel me GEMINI_API_KEY check karein.',
     });
     return;
+  }
+
+  if (!serverIsPro) {
+    addDailyMapCount(freeAiCallsByKey, quotaKey, 1);
   }
 
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -1321,8 +1409,55 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
     return;
   }
 
+  const serverCfg = await fetchServerAppConfig();
+  if (!serverCfg.vviStudioEnabled) {
+    res.status(403).json({
+      error: 'Board VVI / PYQ Section abhi Admin dwara band kiya gaya hai.',
+    });
+    return;
+  }
+
+  const authUser: VerifiedFirebaseUser | null = await verifyFirebaseIdToken(
+    req.headers.authorization
+  );
+  let entitlement: UserEntitlement | null = null;
+  let lockedUid: string | null = null;
+
+  if (serverCfg.vviProRequired) {
+    if (!authUser) {
+      res.status(401).json({
+        error: 'Board VVI / PYQ chalane ke liye pehle Google Account se Sign In karein.',
+      });
+      return;
+    }
+    if (vviInFlightUids.has(authUser.uid)) {
+      res.status(429).json({
+        error: 'Aapka ek VVI paper pehle se generate ho raha hai. Kripya intezar karein.',
+      });
+      return;
+    }
+    try {
+      entitlement = await fetchUserEntitlementServer(authUser.uid, authUser.idToken);
+    } catch {
+      res.status(503).json({
+        error: 'Account credits verify karne me temporary dikkat aayi. Dubara try karein.',
+      });
+      return;
+    }
+    if (!entitlement.exists || entitlement.vviCredits < 1) {
+      res.status(403).json({
+        error:
+          'Aapke account me VVI Subject Credit nahi bacha hai. Kripya ₹29 (1 Subject) ya ₹99 (5+1 Free) Pro Plan lein.',
+      });
+      return;
+    }
+    vviInFlightUids.add(authUser.uid);
+    lockedUid = authUser.uid;
+  }
+
   const ai = getGenAiClient();
   if (!ai) {
+    if (lockedUid) vviInFlightUids.delete(lockedUid);
     res.status(503).json({
       error: 'AI service key configure nahi hai. Settings > Secrets panel me GEMINI_API_KEY check karein.',
     });
@@ -1569,19 +1704,36 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
       0
     );
 
+    const generatedPaper = {
+      id: `vvi-paper-${baseTs}`,
+      board,
+      classLevel,
+      subject,
+      chapterLabel,
+      isAllChapters,
+      totalMarks: `${totalMarkSum} Marks`,
+      medium,
+      questions: normalizedQuestions,
+      generatedAtIso: new Date().toISOString(),
+    };
+
+    if (serverCfg.vviProRequired && authUser && entitlement) {
+      const savedHistory = await commitVviHistoryAndConsumeCreditServer({
+        uid: authUser.uid,
+        idToken: authUser.idToken,
+        currentCredits: entitlement.vviCredits,
+        userUpdateTime: entitlement.updateTime,
+        paper: generatedPaper,
+      });
+      res.json({
+        paper: savedHistory.paper,
+        savedHistory,
+      });
+      return;
+    }
+
     res.json({
-      paper: {
-        id: `vvi-paper-${baseTs}`,
-        board,
-        classLevel,
-        subject,
-        chapterLabel,
-        isAllChapters,
-        totalMarks: `${totalMarkSum} Marks`,
-        medium,
-        questions: normalizedQuestions,
-        generatedAtIso: new Date().toISOString(),
-      },
+      paper: generatedPaper,
     });
   } catch (err) {
     console.error('Board VVI API error:', err);
@@ -1616,100 +1768,27 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
     res.status(500).json({
       error: 'Board VVI questions generate karne me temporary error aaya. Dubara try karein.',
     });
+  } finally {
+    if (lockedUid) {
+      vviInFlightUids.delete(lockedUid);
+    }
   }
 }
 
-const DEFAULT_SHARE_TITLE = 'QuizPatra - Free Mock Test | SSC, Railway & All Exams';
-const DEFAULT_SHARE_DESCRIPTION =
-  'SSC, Railway aur sabhi exams ke liye FREE mock test do. Latest pattern, instant result aur free me practice. Abhi test do!';
 const FIXED_OG_URL = 'https://quizpatra.onrender.com/';
 const FIXED_OG_IMAGE_URL = 'https://quizpatra.onrender.com/og-image.jpg';
-
-const LEGACY_SHARE_TITLES = new Set([
-  'QuizPatra - Free MCQ Quiz Video & PDF Studio',
-  'QuizPatra - Free MCQ Quiz, Notes & PDF Studio',
-]);
-
-const LEGACY_SHARE_DESCRIPTIONS = new Set([
-  'Teachers & Creators ke liye free MCQ Quiz Video (YouTube + Shorts) aur Hindi PDF Studio! Bihar Board & CBSE ke liye VVI Questions, Notes & PDF - Bilkul Free.',
-  'Bihar Board & CBSE ke liye Free VVI Questions, MCQ Quiz Video aur Hindi PDF Studio. Bilkul Free.',
-]);
 
 interface LiveSharePreviewConfig {
   shareTitle: string;
   shareDescription: string;
 }
 
-interface FirebaseAppletJson {
-  projectId?: string;
-  firestoreDatabaseId?: string;
-  apiKey?: string;
-}
-
-function loadFirebaseWebConfig(): FirebaseAppletJson {
-  try {
-    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      return JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as FirebaseAppletJson;
-    }
-  } catch {
-    // Ignore read errors
-  }
-  return {};
-}
-
-const FIREBASE_WEB_CFG = loadFirebaseWebConfig();
-let sharePreviewCache: { data: LiveSharePreviewConfig; fetchedAt: number } | null = null;
-
 async function getLiveSharePreviewConfig(forceRefresh = false): Promise<LiveSharePreviewConfig> {
-  const now = Date.now();
-  if (!forceRefresh && sharePreviewCache && now - sharePreviewCache.fetchedAt < 5000) {
-    return sharePreviewCache.data;
-  }
-
-  const fallback: LiveSharePreviewConfig = sharePreviewCache?.data || {
-    shareTitle: DEFAULT_SHARE_TITLE,
-    shareDescription: DEFAULT_SHARE_DESCRIPTION,
+  const cfg = await fetchServerAppConfig(forceRefresh);
+  return {
+    shareTitle: cfg.shareTitle,
+    shareDescription: cfg.shareDescription,
   };
-
-  const { projectId, firestoreDatabaseId, apiKey } = FIREBASE_WEB_CFG;
-  if (!projectId || !firestoreDatabaseId || !apiKey) {
-    return fallback;
-  }
-
-  try {
-    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-      projectId
-    )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/appConfig/public?key=${encodeURIComponent(
-      apiKey
-    )}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
-    const resp = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-
-    if (!resp.ok) {
-      return fallback;
-    }
-    const json = (await resp.json()) as {
-      fields?: Record<string, { stringValue?: string }>;
-    };
-    const fields = json.fields || {};
-    const rawTitle = (fields.shareTitle?.stringValue || '').trim().slice(0, 140);
-    const rawDesc = (fields.shareDescription?.stringValue || '').trim().slice(0, 320);
-    const shareTitle =
-      !rawTitle || LEGACY_SHARE_TITLES.has(rawTitle) ? DEFAULT_SHARE_TITLE : rawTitle;
-    const shareDescription =
-      !rawDesc || LEGACY_SHARE_DESCRIPTIONS.has(rawDesc) ? DEFAULT_SHARE_DESCRIPTION : rawDesc;
-    const data: LiveSharePreviewConfig = {
-      shareTitle,
-      shareDescription,
-    };
-    sharePreviewCache = { data, fetchedAt: now };
-    return data;
-  } catch {
-    return fallback;
-  }
 }
 
 function escapeHtmlAttr(val: string): string {
@@ -1765,13 +1844,46 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
   const port = Number(process.env.PORT) || 3000;
 
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
+  });
+
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE') {
+      const origin = req.headers.origin;
+      if (typeof origin === 'string' && origin.trim()) {
+        try {
+          const originHost = new URL(origin).host.toLowerCase();
+          const reqHost = String(req.get('x-forwarded-host') || req.get('host') || '')
+            .split(',')[0]
+            .trim()
+            .toLowerCase();
+          if (reqHost && originHost !== reqHost) {
+            res.status(403).json({ error: 'Cross-origin API request blocked.' });
+            return;
+          }
+        } catch {
+          res.status(403).json({ error: 'Invalid request origin.' });
+          return;
+        }
+      }
+    }
+    next();
+  });
+
   app.use(express.json({ limit: '40mb' }));
 
   app.post('/api/extract-from-images', handleExtractFromImages);
   app.post('/api/generate-vvi-questions', handleGenerateVviQuestions);
 
-  app.post('/api/share-preview-refresh', async (_req: Request, res: Response) => {
-    sharePreviewCache = null;
+  app.post('/api/share-preview-refresh', async (req: Request, res: Response) => {
+    const authUser = await verifyFirebaseIdToken(req.headers.authorization);
+    if (!isAdminVerifiedUser(authUser)) {
+      res.status(403).json({ error: 'Admin verification required.' });
+      return;
+    }
     await getLiveSharePreviewConfig(true);
     res.json({ ok: true });
   });
@@ -1800,22 +1912,99 @@ async function startServer() {
 
   app.post('/api/export-pdf', async (req: Request, res: Response) => {
     try {
+      const ip = getClientIp(req);
       const body = (req.body || {}) as {
         doc?: VectorPdfDocumentData;
         appConfig?: VectorAppConfig;
         isProActive?: boolean;
+        maxAllowedPages?: number;
       };
       if (!body.doc || !Array.isArray(body.doc.blocks)) {
         res.status(400).json({ error: 'Invalid PDF document payload.' });
         return;
       }
-      const pdfBuffer = await buildVectorPdfBuffer({
+
+      const [serverCfg, authUser] = await Promise.all([
+        fetchServerAppConfig(),
+        verifyFirebaseIdToken(req.headers.authorization),
+      ]);
+      let entitlement: UserEntitlement | null = null;
+      if (authUser) {
+        try {
+          entitlement = await fetchUserEntitlementServer(authUser.uid, authUser.idToken);
+        } catch {
+          entitlement = null;
+        }
+      }
+
+      let serverIsProActive = Boolean(entitlement?.isProActive);
+      const isVviDocument = body.doc.mcqMode === 'vvi_no_answer';
+      if (isVviDocument) {
+        if (!serverCfg.vviProRequired) {
+          serverIsProActive = true;
+        } else if (authUser && entitlement) {
+          const hasVviAccess =
+            entitlement.isProActive ||
+            entitlement.vviCredits > 0 ||
+            (await hasUserVviHistoryServer(authUser.uid, authUser.idToken));
+          if (!hasVviAccess) {
+            res.status(403).json({ error: 'Board VVI PDF download ke liye VVI Pro Plan zaroori hai.' });
+            return;
+          }
+          serverIsProActive = true;
+        } else {
+          res.status(401).json({ error: 'Board VVI PDF download ke liye Google Sign In zaroori hai.' });
+          return;
+        }
+      }
+
+      const effectiveAppConfig: VectorAppConfig = serverIsProActive
+        ? {}
+        : {
+            watermarkText: serverCfg.watermarkText,
+            watermarkLogoUrl: serverCfg.watermarkLogoUrl,
+          };
+
+      const { buffer: pdfBuffer, pageCount } = await buildVectorPdfResult({
         doc: body.doc,
-        appConfig: body.appConfig || {},
-        isProActive: Boolean(body.isProActive),
+        appConfig: effectiveAppConfig,
+        isProActive: serverIsProActive,
       });
+
+      if (!serverIsProActive) {
+        const quotaKey = authUser ? `uid:${authUser.uid}` : `ip:${ip}`;
+        const usedOnServer = getDailyMapCount(freePdfPagesByKey, quotaKey);
+        const serverRemaining = Math.max(0, 3 - usedOnServer);
+        const clientMax =
+          typeof body.maxAllowedPages === 'number' && Number.isFinite(body.maxAllowedPages)
+            ? Math.max(0, Math.floor(body.maxAllowedPages))
+            : 3;
+        const maxAllowed = Math.min(serverRemaining, clientMax);
+
+        if (pageCount > maxAllowed) {
+          const errorMsg =
+            maxAllowed <= 0
+              ? 'Aaj ke 3/3 Free PDF pages poore ho gaye hain. Kal dobara 3 pages milenge ya unlimited PDF pages ke liye Pro Plan lein.'
+              : maxAllowed >= 3
+              ? `Free Plan me daily sirf 3 PDF pages hi free hain (is PDF me ${pageCount} pages hain). Unlimited pages ke liye Pro Plan lein.`
+              : `Aaj sirf ${maxAllowed}/3 Free PDF page bacha hai, jabki is PDF me ${pageCount} pages hain. Unlimited pages ke liye Pro Plan lein.`;
+          res.status(403).json({
+            code: 'FREE_PDF_PAGE_LIMIT',
+            pageCount,
+            maxAllowedPages: maxAllowed,
+            dailyLimit: 3,
+            error: errorMsg,
+          });
+          return;
+        }
+
+        addDailyMapCount(freePdfPagesByKey, quotaKey, pageCount);
+      }
+
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Length', String(pdfBuffer.length));
+      res.setHeader('X-PDF-Page-Count', String(pageCount));
+      res.setHeader('Access-Control-Expose-Headers', 'X-PDF-Page-Count');
       res.send(pdfBuffer);
     } catch (err) {
       console.error('Vector PDF export error:', err);
@@ -1874,6 +2063,9 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
+    app.use('/api', (_req: Request, res: Response) => {
+      res.status(404).json({ error: 'API route not found.' });
+    });
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir, { index: false }));
     app.use(async (req: Request, res: Response) => {

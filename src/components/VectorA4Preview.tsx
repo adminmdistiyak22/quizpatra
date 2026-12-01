@@ -206,7 +206,7 @@ export const VectorA4Preview: React.FC<VectorA4PreviewProps> = ({
     : doc.customBgImageUrl;
   const previewBgVeilPct = freePdfConfig
     ? freePdfConfig.customBgOverlayOpacity
-    : Math.max(15, Math.min(90, Number(doc.customBgOverlayOpacity ?? 70)));
+    : Math.max(0, Math.min(90, Number(doc.customBgOverlayOpacity ?? 70)));
   const isTwoCol = doc.layoutMode === '2col';
   const typo = getTypographyPx(doc.fontSize, isTwoCol);
 

@@ -13,6 +13,18 @@ interface HelpSupportViewProps {
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
+function toSafeHttpUrl(url?: string): string | null {
+  if (!url || typeof url !== 'string') return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 function toYoutubeEmbed(url?: string): string | null {
   if (!url) return null;
   const match = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([a-zA-Z0-9_-]{6,})/);
@@ -57,11 +69,11 @@ export const HelpSupportView: React.FC<HelpSupportViewProps> = ({
   };
 
   const socialItems = [
-    { label: 'YouTube Channel', url: appConfig.youtubeUrl, desc: 'Video tutorials & updates' },
-    { label: 'Facebook Page', url: appConfig.facebookUrl, desc: 'Community posts & guides' },
-    { label: 'Telegram Channel', url: appConfig.telegramUrl, desc: 'Quick support & announcements' },
-    { label: 'Instagram', url: appConfig.instagramUrl, desc: 'Reels & Shorts tips' },
-  ].filter((s) => Boolean(s.url && s.url.trim()));
+    { label: 'YouTube Channel', url: toSafeHttpUrl(appConfig.youtubeUrl), desc: 'Video tutorials & updates' },
+    { label: 'Facebook Page', url: toSafeHttpUrl(appConfig.facebookUrl), desc: 'Community posts & guides' },
+    { label: 'Telegram Channel', url: toSafeHttpUrl(appConfig.telegramUrl), desc: 'Quick support & announcements' },
+    { label: 'Instagram', url: toSafeHttpUrl(appConfig.instagramUrl), desc: 'Reels & Shorts tips' },
+  ].filter((s): s is { label: string; url: string; desc: string } => Boolean(s.url));
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">

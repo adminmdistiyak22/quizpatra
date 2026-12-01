@@ -62,9 +62,11 @@ import {
   compressImageForAi,
   createSubjectPdfBlocks,
   extractExactPdfBlocksFromImages,
+  getRemainingFreePdfPagesToday,
   getUsedFreeAiScansToday,
   incrementFreeAiScansToday,
 } from '../utils/photoScanClient';
+import { FreePdfLimitError } from '../utils/vectorPdfClient';
 
 interface PdfStudioProps {
   user: User | null;
@@ -996,6 +998,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         doc: effectiveDoc,
         appConfig,
         isProActive,
+        userId: user?.uid,
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -1009,9 +1012,22 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       a.click();
       URL.revokeObjectURL(url);
       onTrackExport();
-      onNotify('success', 'High-Quality Print-Ready A4 PDF download ho gayi!');
-    } catch {
-      onNotify('error', 'PDF generate karne me problem aayi.');
+      if (!isProActive) {
+        const left = getRemainingFreePdfPagesToday(user?.uid);
+        onNotify(
+          'success',
+          `High-Quality Print-Ready A4 PDF download ho gayi! (Aaj ${left}/3 Free PDF page bache hain)`
+        );
+      } else {
+        onNotify('success', 'High-Quality Print-Ready A4 PDF download ho gayi!');
+      }
+    } catch (err) {
+      if (err instanceof FreePdfLimitError) {
+        onNotify('info', err.message);
+        onOpenPlans();
+      } else {
+        onNotify('error', 'PDF generate karne me problem aayi.');
+      }
     } finally {
       setExportingPdf(false);
     }
@@ -2430,7 +2446,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                   : doc.customBgImageUrl;
                 const previewBgVeilPct = freePdfCfg
                   ? freePdfCfg.customBgOverlayOpacity
-                  : Math.max(15, Math.min(90, Number(doc.customBgOverlayOpacity ?? 70)));
+                  : Math.max(0, Math.min(90, Number(doc.customBgOverlayOpacity ?? 70)));
                 const themeHex = resolvedPdfPal.accent;
                 const themeSoftBg = resolvedPdfPal.accentSoft;
 

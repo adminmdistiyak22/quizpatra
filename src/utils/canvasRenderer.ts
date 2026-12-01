@@ -1482,6 +1482,7 @@ export async function generateQuizPdfBlob(params: {
   settings: StudioSettings;
   appConfig: AppConfig;
   isProActive: boolean;
+  userId?: string | null;
 }): Promise<Blob> {
   const vectorDoc = buildQuizVectorDocument({
     mode: params.mode,
@@ -1494,6 +1495,8 @@ export async function generateQuizPdfBlob(params: {
     doc: vectorDoc,
     appConfig: params.appConfig,
     isProActive: params.isProActive,
+    enforceFreePageLimit: true,
+    userId: params.userId,
   });
 }
 

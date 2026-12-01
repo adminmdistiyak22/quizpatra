@@ -1,5 +1,7 @@
 import PDFDocument from 'pdfkit';
+import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 
 export type VectorPdfLayoutMode = '1col' | '2col';
@@ -635,13 +637,88 @@ function drawMixedParagraph(
   return y;
 }
 
+const MAX_PDF_IMAGE_BYTES = 6 * 1024 * 1024;
+
 function parseDataUrlImage(dataUrl?: string): Buffer | null {
   if (!dataUrl || typeof dataUrl !== 'string') return null;
   const trimmed = dataUrl.trim();
   const m = trimmed.match(/^data:image\/(jpeg|jpg|png);base64,([A-Za-z0-9+/=]+)$/i);
   if (!m) return null;
   try {
-    return Buffer.from(m[2], 'base64');
+    const buf = Buffer.from(m[2], 'base64');
+    if (buf.length === 0 || buf.length > MAX_PDF_IMAGE_BYTES) return null;
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
+function isBlockedIpAddress(rawIp: string): boolean {
+  const ip = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!ip) return true;
+
+  if (ip.startsWith('::ffff:')) {
+    return isBlockedIpAddress(ip.slice(7));
+  }
+
+  const ipType = net.isIP(ip);
+  if (ipType === 4) {
+    const parts = ip.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) {
+      return true;
+    }
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+
+  if (ipType === 6) {
+    if (ip === '::' || ip === '::1') return true;
+    if (ip.startsWith('fc') || ip.startsWith('fd')) return true; // Unique local fc00::/7
+    if (ip.startsWith('fe8') || ip.startsWith('fe9') || ip.startsWith('fea') || ip.startsWith('feb')) {
+      return true; // Link-local fe80::/10
+    }
+    if (ip.startsWith('ff')) return true; // Multicast
+    return false;
+  }
+
+  return true;
+}
+
+async function isSafePublicImageUrl(rawUrl: string): Promise<URL | null> {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    if (parsed.port && parsed.port !== '443') return null;
+
+    const host = parsed.hostname.trim().toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.arpa')
+    ) {
+      return null;
+    }
+
+    if (net.isIP(host)) {
+      return isBlockedIpAddress(host) ? null : parsed;
+    }
+
+    const resolved = await dns.lookup(host, { all: true, verbatim: true });
+    if (!Array.isArray(resolved) || resolved.length === 0) return null;
+    if (resolved.some((entry) => isBlockedIpAddress(entry.address))) {
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -651,30 +728,58 @@ async function resolveImageBuffer(url?: string): Promise<Buffer | null> {
   if (!url || typeof url !== 'string') return null;
   const inline = parseDataUrlImage(url);
   if (inline) return inline;
-  if (/^https?:\/\//i.test(url.trim())) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const res = await fetch(url.trim(), { signal: controller.signal });
-      clearTimeout(timer);
-      if (!res.ok) return null;
-      const ctype = (res.headers.get('content-type') || '').toLowerCase();
-      if (!ctype.includes('jpeg') && !ctype.includes('jpg') && !ctype.includes('png')) {
-        return null;
-      }
-      return Buffer.from(await res.arrayBuffer());
-    } catch {
+
+  const safeUrl = await isSafePublicImageUrl(url);
+  if (!safeUrl) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch(safeUrl.toString(), {
+      redirect: 'error',
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const ctype = (res.headers.get('content-type') || '').toLowerCase();
+    if (!ctype.includes('jpeg') && !ctype.includes('jpg') && !ctype.includes('png')) {
       return null;
     }
+    const contentLen = Number(res.headers.get('content-length') || 0);
+    if (Number.isFinite(contentLen) && contentLen > MAX_PDF_IMAGE_BYTES) {
+      return null;
+    }
+    const reader = res.body?.getReader();
+    if (!reader) {
+      const ab = await res.arrayBuffer();
+      return ab.byteLength <= MAX_PDF_IMAGE_BYTES ? Buffer.from(ab) : null;
+    }
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        if (totalBytes > MAX_PDF_IMAGE_BYTES) {
+          controller.abort();
+          return null;
+        }
+        chunks.push(Buffer.from(value));
+      }
+    }
+    return Buffer.concat(chunks);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
-  return null;
 }
 
-export async function buildVectorPdfBuffer(params: {
+export async function buildVectorPdfResult(params: {
   doc: VectorPdfDocumentData;
   appConfig?: VectorAppConfig;
   isProActive: boolean;
-}): Promise<Buffer> {
+}): Promise<{ buffer: Buffer; pageCount: number }> {
   const { doc: pdfData, appConfig = {}, isProActive } = params;
 
   const pageW = 595.28; // A4 width in points
@@ -742,12 +847,14 @@ export async function buildVectorPdfBuffer(params: {
     if (customBgBuf) {
       try {
         const veilPct = Math.max(
-          15,
+          0,
           Math.min(90, Number(pdfData.customBgOverlayOpacity ?? 70))
         );
         pdfDoc.save();
         pdfDoc.image(customBgBuf, 0, 0, { width: pageW, height: pageH });
-        pdfDoc.fillOpacity(veilPct / 100).rect(0, 0, pageW, pageH).fill('#FFFFFF');
+        if (veilPct > 0) {
+          pdfDoc.fillOpacity(veilPct / 100).rect(0, 0, pageW, pageH).fill('#FFFFFF');
+        }
         pdfDoc.restore();
       } catch {
         // Ignore malformed custom background image
@@ -1635,8 +1742,19 @@ export async function buildVectorPdfBuffer(params: {
 
   pdfDoc.end();
 
-  return await new Promise<Buffer>((resolve, reject) => {
+  const buffer = await new Promise<Buffer>((resolve, reject) => {
     pdfDoc.on('end', () => resolve(Buffer.concat(chunks)));
     pdfDoc.on('error', reject);
   });
+
+  return { buffer, pageCount: totalPages };
+}
+
+export async function buildVectorPdfBuffer(params: {
+  doc: VectorPdfDocumentData;
+  appConfig?: VectorAppConfig;
+  isProActive: boolean;
+}): Promise<Buffer> {
+  const { buffer } = await buildVectorPdfResult(params);
+  return buffer;
 }

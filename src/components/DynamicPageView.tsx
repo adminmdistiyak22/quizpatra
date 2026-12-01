@@ -7,7 +7,20 @@ interface DynamicPageViewProps {
   onBack: () => void;
 }
 
+function toSafeExternalUrl(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export const DynamicPageView: React.FC<DynamicPageViewProps> = ({ page, onBack }) => {
+  const safeExternalUrl = toSafeExternalUrl(page.externalUrl);
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6">
       <button
@@ -33,10 +46,10 @@ export const DynamicPageView: React.FC<DynamicPageViewProps> = ({ page, onBack }
           {page.content}
         </div>
 
-        {page.externalUrl && (
+        {safeExternalUrl && (
           <div className="pt-4">
             <a
-              href={page.externalUrl}
+              href={safeExternalUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg"

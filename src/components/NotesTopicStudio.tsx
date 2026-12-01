@@ -56,9 +56,11 @@ import {
   CompressedScanImage,
   compressImageForAi,
   extractTopicNotesFromInput,
+  getRemainingFreePdfPagesToday,
   getUsedFreeAiScansToday,
   incrementFreeAiScansToday,
 } from '../utils/photoScanClient';
+import { FreePdfLimitError } from '../utils/vectorPdfClient';
 import { parseTheoryTextToNote, TheoryContentType } from '../utils/theoryParser';
 import { BrandThemeSelector } from './BrandThemeSelector';
 import { VectorNoteSlidePreview } from './VectorNoteSlidePreview';
@@ -442,6 +444,7 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
         settings: effectiveSettings,
         appConfig,
         isProActive,
+        userId: user?.uid,
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -451,9 +454,22 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
       a.click();
       URL.revokeObjectURL(url);
       onTrackExport();
-      onNotify('success', 'High-Quality DTP Typed Notes PDF download ho gayi!');
-    } catch {
-      onNotify('error', 'Notes PDF banane me problem aayi.');
+      if (!isProActive) {
+        const left = getRemainingFreePdfPagesToday(user?.uid);
+        onNotify(
+          'success',
+          `High-Quality DTP Typed Notes PDF download ho gayi! (Aaj ${left}/3 Free PDF page bache hain)`
+        );
+      } else {
+        onNotify('success', 'High-Quality DTP Typed Notes PDF download ho gayi!');
+      }
+    } catch (err) {
+      if (err instanceof FreePdfLimitError) {
+        onNotify('info', err.message);
+        onOpenPlans();
+      } else {
+        onNotify('error', 'Notes PDF banane me problem aayi.');
+      }
     } finally {
       setExportingPdf(false);
     }

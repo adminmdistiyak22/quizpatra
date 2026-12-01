@@ -711,6 +711,7 @@ export async function generateNotesPdfBlob(params: {
   settings: StudioSettings;
   appConfig: AppConfig;
   isProActive: boolean;
+  userId?: string | null;
 }): Promise<Blob> {
   const vectorDoc = buildNotesVectorDocument({
     note: params.note,
@@ -722,5 +723,7 @@ export async function generateNotesPdfBlob(params: {
     doc: vectorDoc,
     appConfig: params.appConfig,
     isProActive: params.isProActive,
+    enforceFreePageLimit: true,
+    userId: params.userId,
   });
 }

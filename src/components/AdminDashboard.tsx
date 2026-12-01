@@ -41,6 +41,7 @@ import {
 } from '../constants/themes';
 import {
   approvePaymentRequest,
+  auth,
   deleteDynamicPage,
   deleteSupportTicket,
   fetchAllPagesOnce,
@@ -446,7 +447,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setSavingConfig(true);
     try {
       await saveAppConfig(draftConfig);
-      fetch('/api/share-preview-refresh', { method: 'POST' }).catch(() => {});
+      const idToken = await auth.currentUser?.getIdToken().catch(() => '');
+      fetch('/api/share-preview-refresh', {
+        method: 'POST',
+        headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
+      }).catch(() => {});
       setDirtyConfig(false);
       onNotify('success', 'Settings, Branding, Share Preview & Links live update ho gaye!');
     } catch {
@@ -1848,7 +1853,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     isDarkSurface: !item.isPdf,
                   };
                   const overlayOpacity = Math.max(
-                    15,
+                    0,
                     Math.min(90, Number(slot.bgOverlayOpacity ?? (item.isPdf ? 70 : 52)))
                   );
 
@@ -2171,7 +2176,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               </label>
                               <input
                                 type="range"
-                                min={15}
+                                min={0}
                                 max={90}
                                 value={overlayOpacity}
                                 onChange={(e) =>

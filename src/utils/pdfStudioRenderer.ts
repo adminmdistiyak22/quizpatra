@@ -1115,11 +1115,13 @@ export async function generatePdfStudioBlob(params: {
   doc: PdfDocumentData;
   appConfig: AppConfig;
   isProActive: boolean;
+  userId?: string | null;
 }): Promise<Blob> {
   if (!params.isProActive) {
     const freePdf = resolveAdminFreePdfConfig(params.appConfig);
     return generateVectorPDF({
       ...params,
+      enforceFreePageLimit: true,
       doc: {
         ...params.doc,
         colorTheme: freePdf.colorTheme,
@@ -1131,5 +1133,8 @@ export async function generatePdfStudioBlob(params: {
       },
     });
   }
-  return generateVectorPDF(params);
+  return generateVectorPDF({
+    ...params,
+    enforceFreePageLimit: true,
+  });
 }

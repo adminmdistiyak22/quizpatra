@@ -248,7 +248,7 @@ export function resolveAdminFreePdfConfig(appConfig?: AppConfig): ResolvedPdfThe
       colorTheme: fallbackColor,
       customBrandTheme: slot.customBrandTheme,
       customBgImageUrl: slot.bgImageUrl,
-      customBgOverlayOpacity: Math.max(15, Math.min(90, Number(slot.bgOverlayOpacity ?? 70))),
+      customBgOverlayOpacity: Math.max(0, Math.min(90, Number(slot.bgOverlayOpacity ?? 70))),
       palette,
     };
   }

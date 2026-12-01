@@ -1,4 +1,4 @@
-import { getTodayDateKey } from '../firebase';
+import { auth, getTodayDateKey } from '../firebase';
 import { QuizQuestion, TopicNoteDocument } from '../types';
 
 export type AiLanguageHint = 'auto' | 'hindi' | 'english';
@@ -13,9 +13,19 @@ export interface CompressedScanImage {
 }
 
 const SCAN_QUOTA_PREFIX = 'quizpatra_ai_scans_';
+const PDF_PAGE_QUOTA_PREFIX = 'quizpatra_free_pdf_pages_';
+export const FREE_PDF_DAILY_PAGE_LIMIT = 3;
+
+function resolveQuotaUid(uid?: string | null): string {
+  return uid || auth?.currentUser?.uid || 'guest';
+}
 
 function getQuotaStorageKey(uid?: string | null): string {
-  return `${SCAN_QUOTA_PREFIX}${getTodayDateKey()}_${uid || 'guest'}`;
+  return `${SCAN_QUOTA_PREFIX}${getTodayDateKey()}_${resolveQuotaUid(uid)}`;
+}
+
+function getPdfQuotaStorageKey(uid?: string | null): string {
+  return `${PDF_PAGE_QUOTA_PREFIX}${getTodayDateKey()}_${resolveQuotaUid(uid)}`;
 }
 
 export function getUsedFreeAiScansToday(uid?: string | null): number {
@@ -40,6 +50,33 @@ export function incrementFreeAiScansToday(uid?: string | null): number {
   return next;
 }
 
+export function getUsedFreePdfPagesToday(uid?: string | null): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(getPdfQuotaStorageKey(uid));
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function getRemainingFreePdfPagesToday(uid?: string | null): number {
+  return Math.max(0, FREE_PDF_DAILY_PAGE_LIMIT - getUsedFreePdfPagesToday(uid));
+}
+
+export function addUsedFreePdfPagesToday(pages: number, uid?: string | null): number {
+  if (typeof window === 'undefined') return 0;
+  const delta = Math.max(1, Math.floor(Number(pages) || 1));
+  const next = getUsedFreePdfPagesToday(uid) + delta;
+  try {
+    localStorage.setItem(getPdfQuotaStorageKey(uid), String(next));
+  } catch {
+    // Ignore storage quota issues
+  }
+  return next;
+}
+
 const DEFAULT_AI_TIMEOUT_MS = 65000;
 
 async function fetchJsonWithTimeout<T>(
@@ -50,14 +87,30 @@ async function fetchJsonWithTimeout<T>(
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (auth?.currentUser) {
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        if (idToken) {
+          headers.Authorization = `Bearer ${idToken}`;
+        }
+      } catch {
+        // Proceed without token for guest trial
+      }
+    }
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
     const ctype = (res.headers.get('content-type') || '').toLowerCase();
     if (!ctype.includes('application/json')) {
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        throw new Error(
+          'Backend server abhi start/wake-up ho raha hai. 20-30 second intezar karke dubara try karein.'
+        );
+      }
       throw new Error(
         'Backend API server active nahi hai (Static hosting par AI features nahi chalte). Render par Web Service deploy karein aur GEMINI_API_KEY set karein.'
       );

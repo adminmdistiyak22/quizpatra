@@ -928,6 +928,7 @@ export default function App() {
                   setSettings={setSettings}
                   appConfig={appConfig}
                   isProActive={proActive}
+                  userId={user?.uid}
                   onOpenPlans={() => setRoute({ type: 'plans' })}
                   onTrackExport={() => trackDailyMetric('exports')}
                   onNotify={notify}

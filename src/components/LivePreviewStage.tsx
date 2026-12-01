@@ -35,6 +35,8 @@ import {
   resolveVisualTheme,
 } from '../utils/canvasRenderer';
 import { QuizAudioEngine } from '../utils/soundEffects';
+import { getRemainingFreePdfPagesToday } from '../utils/photoScanClient';
+import { FreePdfLimitError } from '../utils/vectorPdfClient';
 
 interface LivePreviewStageProps {
   questions: QuizQuestion[];
@@ -44,6 +46,7 @@ interface LivePreviewStageProps {
   setSettings: React.Dispatch<React.SetStateAction<StudioSettings>>;
   appConfig: AppConfig;
   isProActive: boolean;
+  userId?: string | null;
   onOpenPlans: () => void;
   onTrackExport: () => void;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -57,6 +60,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
   setSettings,
   appConfig,
   isProActive,
+  userId,
   onOpenPlans,
   onTrackExport,
   onNotify,
@@ -935,6 +939,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
         settings,
         appConfig,
         isProActive,
+        userId,
       });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -944,14 +949,23 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
       a.click();
       URL.revokeObjectURL(url);
       onTrackExport();
-      onNotify(
-        'success',
+      const baseSuccess =
         mode === 'practice'
           ? 'Practice Sheet PDF (with Answer Key) download ho gayi!'
-          : 'Solved Notes PDF download ho gayi!'
-      );
-    } catch {
-      onNotify('error', 'PDF banane me problem aayi.');
+          : 'Solved Notes PDF download ho gayi!';
+      if (!isProActive) {
+        const left = getRemainingFreePdfPagesToday(userId);
+        onNotify('success', `${baseSuccess} (Aaj ${left}/3 Free PDF page bache hain)`);
+      } else {
+        onNotify('success', baseSuccess);
+      }
+    } catch (err) {
+      if (err instanceof FreePdfLimitError) {
+        onNotify('info', err.message);
+        onOpenPlans();
+      } else {
+        onNotify('error', 'PDF banane me problem aayi.');
+      }
     } finally {
       setExportingPdf(false);
     }

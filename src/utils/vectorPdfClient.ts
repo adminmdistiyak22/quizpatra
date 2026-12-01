@@ -13,6 +13,25 @@ import type {
   PdfFontSize,
 } from './pdfStudioRenderer';
 import { resolveA4Palette, resolveAdminFreePdfConfig } from './themePalette';
+import { auth } from '../firebase';
+import {
+  addUsedFreePdfPagesToday,
+  FREE_PDF_DAILY_PAGE_LIMIT,
+  getRemainingFreePdfPagesToday,
+} from './photoScanClient';
+
+export class FreePdfLimitError extends Error {
+  readonly code = 'FREE_PDF_PAGE_LIMIT';
+  readonly pageCount: number;
+  readonly maxAllowedPages: number;
+
+  constructor(message: string, pageCount = 0, maxAllowedPages = 0) {
+    super(message);
+    this.name = 'FreePdfLimitError';
+    this.pageCount = pageCount;
+    this.maxAllowedPages = maxAllowedPages;
+  }
+}
 
 export interface VectorBoardHeaderMeta {
   boardName?: string;
@@ -368,7 +387,23 @@ export async function generateVectorPDF(params: {
   doc: PdfDocumentData | ExtendedPdfDocumentData;
   appConfig: AppConfig;
   isProActive: boolean;
+  enforceFreePageLimit?: boolean;
+  userId?: string | null;
 }): Promise<Blob> {
+  const enforceLimit = Boolean(params.enforceFreePageLimit) && !params.isProActive;
+  let maxAllowedPages: number | undefined;
+  if (enforceLimit) {
+    const remaining = getRemainingFreePdfPagesToday(params.userId);
+    if (remaining <= 0) {
+      throw new FreePdfLimitError(
+        `Aaj ke ${FREE_PDF_DAILY_PAGE_LIMIT}/${FREE_PDF_DAILY_PAGE_LIMIT} Free PDF pages poore ho gaye hain. Kal dobara ${FREE_PDF_DAILY_PAGE_LIMIT} pages milenge ya unlimited PDF pages ke liye Pro Plan lein.`,
+        0,
+        0
+      );
+    }
+    maxAllowedPages = remaining;
+  }
+
   const safeBlocks = Array.isArray(params.doc.blocks) ? params.doc.blocks : [];
   const [normalizedLogo, normalizedCustomBg, normalizedWmLogo, normalizedBlocks] = await Promise.all([
     normalizeImageForVectorPdf(params.doc.logoUrl),
@@ -396,9 +431,20 @@ export async function generateVectorPDF(params: {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 30000);
   try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (auth?.currentUser) {
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        if (idToken) {
+          headers.Authorization = `Bearer ${idToken}`;
+        }
+      } catch {
+        // Proceed as guest
+      }
+    }
     const res = await fetch('/api/export-pdf', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({
         doc: {
           ...params.doc,
@@ -412,11 +458,30 @@ export async function generateVectorPDF(params: {
           watermarkLogoUrl: normalizedWmLogo || '',
         },
         isProActive: params.isProActive,
+        ...(typeof maxAllowedPages === 'number' ? { maxAllowedPages } : {}),
       }),
       signal: controller.signal,
     });
 
     if (!res.ok) {
+      const ctypeErr = (res.headers.get('content-type') || '').toLowerCase();
+      if (ctypeErr.includes('application/json')) {
+        const errJson = (await res.json().catch(() => ({}))) as {
+          code?: string;
+          pageCount?: number;
+          maxAllowedPages?: number;
+          error?: string;
+        };
+        if (errJson.code === 'FREE_PDF_PAGE_LIMIT') {
+          throw new FreePdfLimitError(
+            errJson.error ||
+              `Free Plan me daily sirf ${FREE_PDF_DAILY_PAGE_LIMIT} PDF pages hi free hain. Unlimited pages ke liye Pro Plan lein.`,
+            Number(errJson.pageCount || 0),
+            Number(errJson.maxAllowedPages ?? maxAllowedPages ?? 0)
+          );
+        }
+        throw new Error(errJson.error || `Vector PDF export failed (${res.status})`);
+      }
       const errText = await res.text().catch(() => '');
       throw new Error(errText || `Vector PDF export failed (${res.status})`);
     }
@@ -424,7 +489,15 @@ export async function generateVectorPDF(params: {
     if (!ctype.includes('application/pdf')) {
       throw new Error('Server ne valid Vector PDF return nahi kiya.');
     }
-    return await res.blob();
+
+    const blob = await res.blob();
+    if (enforceLimit) {
+      const pageCountHeader = Number(res.headers.get('X-PDF-Page-Count'));
+      const exportedPages =
+        Number.isFinite(pageCountHeader) && pageCountHeader > 0 ? Math.floor(pageCountHeader) : 1;
+      addUsedFreePdfPagesToday(exportedPages, params.userId);
+    }
+    return blob;
   } finally {
     window.clearTimeout(timer);
   }
