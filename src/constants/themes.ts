@@ -66,10 +66,18 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   supportEmail: 'adminmdistiyak22@gmail.com',
   announcementText: '',
   aiPhotoScanEnabled: true,
+  mcqStudioEnabled: true,
   notesStudioEnabled: true,
+  pdfStudioEnabled: true,
+  vviStudioEnabled: true,
   aiPhotoProOnly: false,
   aiPhotoFreeDailyLimit: 5,
   notesPdfProOnly: false,
+  pdfStudioProOnly: false,
+  vviProRequired: true,
+  footerTagline: 'Free MCQ Video, Shorts & Hindi PDF Studio for Educators',
+  maintenanceMode: false,
+  maintenanceMessage: 'Website maintenance par hai. Kripya kuch samay baad dobara visit karein.',
 };
 
 export const REGULAR_PLAN_IDS: RegularPaidPlanId[] = [

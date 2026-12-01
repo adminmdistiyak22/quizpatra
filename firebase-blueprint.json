@@ -32,10 +32,18 @@
         "supportEmail": { "type": "string", "maxLength": 150 },
         "announcementText": { "type": "string", "maxLength": 240 },
         "aiPhotoScanEnabled": { "type": "boolean", "description": "Enable or disable AI Photo Upload extraction" },
+        "mcqStudioEnabled": { "type": "boolean", "description": "Enable or disable MCQ / Quiz studio tab" },
         "notesStudioEnabled": { "type": "boolean", "description": "Enable or disable the separate Notes & Topic studio tab" },
+        "pdfStudioEnabled": { "type": "boolean", "description": "Enable or disable PDF Studio tab" },
+        "vviStudioEnabled": { "type": "boolean", "description": "Enable or disable Board VVI / PYQ studio tab" },
         "aiPhotoProOnly": { "type": "boolean", "description": "Restrict AI Photo Scan exclusively to Pro plan users" },
         "aiPhotoFreeDailyLimit": { "type": "number", "description": "Daily AI Photo Scan limit for free users (1 to 100)" },
         "notesPdfProOnly": { "type": "boolean", "description": "Restrict high-quality Topic Notes PDF download to Pro plan users" },
+        "pdfStudioProOnly": { "type": "boolean", "description": "Restrict PDF Studio PDF download to Pro plan users" },
+        "vviProRequired": { "type": "boolean", "description": "Require Board VVI Pro Plan credits for Board VVI / PYQ" },
+        "footerTagline": { "type": "string", "maxLength": 180, "description": "Website footer tagline text" },
+        "maintenanceMode": { "type": "boolean", "description": "Put public website in maintenance mode while keeping Admin accessible" },
+        "maintenanceMessage": { "type": "string", "maxLength": 320, "description": "Message shown to visitors during maintenance mode" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [

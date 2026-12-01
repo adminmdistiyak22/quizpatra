@@ -53,7 +53,9 @@ service cloud.firestore {
         'upiId', 'upiMerchantName', 'upiQrUrl', 'watermarkText', 'watermarkLogoUrl',
         'watermarkOpacity', 'watermarkEnabled', 'youtubeUrl', 'facebookUrl', 'telegramUrl',
         'instagramUrl', 'tutorialVideoUrl', 'supportEmail', 'announcementText',
-        'aiPhotoScanEnabled', 'notesStudioEnabled', 'aiPhotoProOnly', 'aiPhotoFreeDailyLimit', 'notesPdfProOnly',
+        'aiPhotoScanEnabled', 'mcqStudioEnabled', 'notesStudioEnabled', 'pdfStudioEnabled', 'vviStudioEnabled',
+        'aiPhotoProOnly', 'aiPhotoFreeDailyLimit', 'notesPdfProOnly', 'pdfStudioProOnly', 'vviProRequired',
+        'footerTagline', 'maintenanceMode', 'maintenanceMessage',
         'updatedAt'
       ]) &&
       (!('siteName' in data) || (data.siteName is string && data.siteName.size() >= 1 && data.siteName.size() <= 60)) &&
@@ -83,10 +85,18 @@ service cloud.firestore {
       (!('supportEmail' in data) || (data.supportEmail is string && data.supportEmail.size() <= 150)) &&
       (!('announcementText' in data) || (data.announcementText is string && data.announcementText.size() <= 240)) &&
       (!('aiPhotoScanEnabled' in data) || data.aiPhotoScanEnabled is bool) &&
+      (!('mcqStudioEnabled' in data) || data.mcqStudioEnabled is bool) &&
       (!('notesStudioEnabled' in data) || data.notesStudioEnabled is bool) &&
+      (!('pdfStudioEnabled' in data) || data.pdfStudioEnabled is bool) &&
+      (!('vviStudioEnabled' in data) || data.vviStudioEnabled is bool) &&
       (!('aiPhotoProOnly' in data) || data.aiPhotoProOnly is bool) &&
       (!('aiPhotoFreeDailyLimit' in data) || (data.aiPhotoFreeDailyLimit is int && data.aiPhotoFreeDailyLimit >= 1 && data.aiPhotoFreeDailyLimit <= 100)) &&
       (!('notesPdfProOnly' in data) || data.notesPdfProOnly is bool) &&
+      (!('pdfStudioProOnly' in data) || data.pdfStudioProOnly is bool) &&
+      (!('vviProRequired' in data) || data.vviProRequired is bool) &&
+      (!('footerTagline' in data) || (data.footerTagline is string && data.footerTagline.size() <= 180)) &&
+      (!('maintenanceMode' in data) || data.maintenanceMode is bool) &&
+      (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 320)) &&
       data.updatedAt is timestamp;
     }
 

@@ -314,6 +314,28 @@ export default function App() {
   const proActive = isPlanActive(profile, nowMs);
   const siteName = (appConfig.siteName || '').trim() || 'QuizPatra';
   const siteLogoUrl = (appConfig.siteLogoUrl || '').trim();
+  const mcqEnabled = appConfig.mcqStudioEnabled !== false;
+  const notesEnabled = appConfig.notesStudioEnabled !== false;
+  const pdfEnabled = appConfig.pdfStudioEnabled !== false;
+  const vviEnabled = appConfig.vviStudioEnabled !== false;
+  const maintenanceActive = Boolean(appConfig.maintenanceMode);
+  const maintenanceText =
+    (appConfig.maintenanceMessage || '').trim() ||
+    DEFAULT_APP_CONFIG.maintenanceMessage ||
+    'Website maintenance par hai. Kripya kuch samay baad dobara visit karein.';
+  const footerTagline =
+    (appConfig.footerTagline || '').trim() ||
+    DEFAULT_APP_CONFIG.footerTagline ||
+    'Free MCQ Video, Shorts & Hindi PDF Studio for Educators';
+  const firstEnabledStudioRoute: ActiveRoute = mcqEnabled
+    ? { type: 'studio' }
+    : notesEnabled
+    ? { type: 'notes' }
+    : pdfEnabled
+    ? { type: 'pdf' }
+    : vviEnabled
+    ? { type: 'vvi' }
+    : { type: 'plans' };
 
   // Notify live if user's active Pro plan reaches its exact expiry timestamp during an open session
   const prevProStateRef = useRef<{ uid: string | null; active: boolean }>({
@@ -529,19 +551,22 @@ export default function App() {
           </button>
 
           {/* Zone 2: Clean Single-Line Nav Links */}
+          {!maintenanceActive && (
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300">
-            <button
-              type="button"
-              onClick={() => setRoute({ type: 'studio' })}
-              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
-                route.type === 'studio'
-                  ? 'text-indigo-600 dark:text-indigo-400 border-b-2 border-indigo-600 dark:border-indigo-400'
-                  : ''
-              }`}
-            >
-              MCQ / Quiz
-            </button>
-            {appConfig.notesStudioEnabled !== false && (
+            {mcqEnabled && (
+              <button
+                type="button"
+                onClick={() => setRoute({ type: 'studio' })}
+                className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                  route.type === 'studio'
+                    ? 'text-indigo-600 dark:text-indigo-400 border-b-2 border-indigo-600 dark:border-indigo-400'
+                    : ''
+                }`}
+              >
+                MCQ / Quiz
+              </button>
+            )}
+            {notesEnabled && (
               <button
                 type="button"
                 onClick={() => setRoute({ type: 'notes' })}
@@ -554,28 +579,32 @@ export default function App() {
                 Theory &amp; Notes
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => setRoute({ type: 'pdf' })}
-              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
-                route.type === 'pdf'
-                  ? 'text-indigo-600 dark:text-indigo-400 border-b-2 border-indigo-600 dark:border-indigo-400'
-                  : ''
-              }`}
-            >
-              PDF Studio
-            </button>
-            <button
-              type="button"
-              onClick={() => setRoute({ type: 'vvi' })}
-              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
-                route.type === 'vvi'
-                  ? 'text-indigo-600 dark:text-indigo-400 border-b-2 border-indigo-600 dark:border-indigo-400'
-                  : ''
-              }`}
-            >
-              Board VVI / PYQ
-            </button>
+            {pdfEnabled && (
+              <button
+                type="button"
+                onClick={() => setRoute({ type: 'pdf' })}
+                className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                  route.type === 'pdf'
+                    ? 'text-indigo-600 dark:text-indigo-400 border-b-2 border-indigo-600 dark:border-indigo-400'
+                    : ''
+                }`}
+              >
+                PDF Studio
+              </button>
+            )}
+            {vviEnabled && (
+              <button
+                type="button"
+                onClick={() => setRoute({ type: 'vvi' })}
+                className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                  route.type === 'vvi'
+                    ? 'text-indigo-600 dark:text-indigo-400 border-b-2 border-indigo-600 dark:border-indigo-400'
+                    : ''
+                }`}
+              >
+                Board VVI / PYQ
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setRoute({ type: 'plans' })}
@@ -614,6 +643,7 @@ export default function App() {
               </button>
             ))}
           </nav>
+          )}
 
           {/* Zone 3: Primary Action + Day/Night */}
           <div className="flex items-center gap-2.5 shrink-0">
@@ -768,7 +798,7 @@ export default function App() {
       )}
 
       {/* Live Admin Announcement Strip (if set by Admin) */}
-      {!isAdminRoute && appConfig.announcementText && (
+      {!isAdminRoute && !maintenanceActive && appConfig.announcementText && (
         <div className="bg-indigo-600 text-white text-xs font-medium text-center px-4 py-1.5">
           {appConfig.announcementText}
         </div>
@@ -776,62 +806,57 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1">
+        {!isAdminRoute && maintenanceActive ? (
+          <div className="max-w-xl mx-auto px-4 py-20 text-center space-y-4">
+            {siteLogoUrl && (
+              <img
+                src={siteLogoUrl}
+                alt={siteName}
+                referrerPolicy="no-referrer"
+                className="h-14 w-auto mx-auto object-contain rounded-xl"
+              />
+            )}
+            <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white">
+              {siteName} — Maintenance Mode
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+              {maintenanceText}
+            </p>
+          </div>
+        ) : (
+        <>
         {(route.type === 'studio' || route.type === 'notes' || route.type === 'pdf' || route.type === 'vvi') && (
           <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 overflow-x-auto no-scrollbar">
               <div className="inline-flex flex-nowrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl min-w-max">
-                <button
-                  type="button"
-                  onClick={() => setRoute({ type: 'studio' })}
-                  className={`px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap shrink-0 text-center ${
-                    route.type === 'studio'
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  1. MCQ / Quiz
-                </button>
-                {appConfig.notesStudioEnabled !== false && (
+                {(
+                  [
+                    mcqEnabled ? { type: 'studio' as const, label: 'MCQ / Quiz' } : null,
+                    notesEnabled ? { type: 'notes' as const, label: 'Theory & Notes' } : null,
+                    pdfEnabled ? { type: 'pdf' as const, label: 'PDF Studio' } : null,
+                    vviEnabled ? { type: 'vvi' as const, label: 'Board VVI / PYQ' } : null,
+                  ].filter(Boolean) as { type: 'studio' | 'notes' | 'pdf' | 'vvi'; label: string }[]
+                ).map((item, idx) => (
                   <button
+                    key={item.type}
                     type="button"
-                    onClick={() => setRoute({ type: 'notes' })}
+                    onClick={() => setRoute({ type: item.type })}
                     className={`px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap shrink-0 text-center ${
-                      route.type === 'notes'
+                      route.type === item.type
                         ? 'bg-indigo-600 text-white shadow-sm'
                         : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    2. Theory &amp; Notes
+                    {idx + 1}. {item.label}
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setRoute({ type: 'pdf' })}
-                  className={`px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap shrink-0 text-center ${
-                    route.type === 'pdf'
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {appConfig.notesStudioEnabled !== false ? '3. PDF Studio' : '2. PDF Studio'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRoute({ type: 'vvi' })}
-                  className={`px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap shrink-0 text-center ${
-                    route.type === 'vvi'
-                      ? 'bg-indigo-600 text-white shadow-sm'
-                      : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  {appConfig.notesStudioEnabled !== false ? '4. Board VVI / PYQ' : '3. Board VVI / PYQ'}
-                </button>
+                ))}
               </div>
             </div>
           </div>
         )}
 
         {route.type === 'studio' && (
+          mcqEnabled ? (
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 space-y-5">
             {/* Workspace Status & Quick Action Bar */}
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
@@ -910,10 +935,25 @@ export default function App() {
               </div>
             </div>
           </div>
+          ) : (
+            <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-3">
+              <h2 className="text-lg font-bold">MCQ / Quiz Section Abhi Band Hai</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Admin dwara is feature ko temporarily disable kiya gaya hai.
+              </p>
+              <button
+                type="button"
+                onClick={() => setRoute(firstEnabledStudioRoute)}
+                className="px-4 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg"
+              >
+                Available Studio par Jayein
+              </button>
+            </div>
+          )
         )}
 
         {route.type === 'notes' && (
-          appConfig.notesStudioEnabled !== false ? (
+          notesEnabled ? (
             <NotesTopicStudio
               user={user}
               appConfig={appConfig}
@@ -932,44 +972,76 @@ export default function App() {
               </p>
               <button
                 type="button"
-                onClick={() => setRoute({ type: 'studio' })}
+                onClick={() => setRoute(firstEnabledStudioRoute)}
                 className="px-4 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg"
               >
-                MCQ / Quiz par Jayein
+                Available Studio par Jayein
               </button>
             </div>
           )
         )}
 
         {route.type === 'pdf' && (
-          <PdfStudio
-            user={user}
-            appConfig={appConfig}
-            studioSettings={settings}
-            isProActive={proActive}
-            onOpenPlans={() => setRoute({ type: 'plans' })}
-            onTrackExport={() => trackDailyMetric('exports')}
-            onShareWebsite={handleShareWebsite}
-            onNotify={notify}
-          />
+          pdfEnabled ? (
+            <PdfStudio
+              user={user}
+              appConfig={appConfig}
+              studioSettings={settings}
+              isProActive={proActive}
+              onOpenPlans={() => setRoute({ type: 'plans' })}
+              onTrackExport={() => trackDailyMetric('exports')}
+              onShareWebsite={handleShareWebsite}
+              onNotify={notify}
+            />
+          ) : (
+            <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-3">
+              <h2 className="text-lg font-bold">PDF Studio Section Abhi Band Hai</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Admin dwara is feature ko temporarily disable kiya gaya hai.
+              </p>
+              <button
+                type="button"
+                onClick={() => setRoute(firstEnabledStudioRoute)}
+                className="px-4 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg"
+              >
+                Available Studio par Jayein
+              </button>
+            </div>
+          )
         )}
 
         {route.type === 'vvi' && (
-          <BoardVviStudio
-            user={user}
-            profile={profile}
-            vviHistory={vviHistory}
-            appConfig={appConfig}
-            studioSettings={settings}
-            isProActive={proActive}
-            onSignIn={handleSignIn}
-            onOpenPlans={(planId) => {
-              setSelectedPlanHint(planId);
-              setRoute({ type: 'plans' });
-            }}
-            onTrackExport={() => trackDailyMetric('exports')}
-            onNotify={notify}
-          />
+          vviEnabled ? (
+            <BoardVviStudio
+              user={user}
+              profile={profile}
+              vviHistory={vviHistory}
+              appConfig={appConfig}
+              studioSettings={settings}
+              isProActive={proActive}
+              onSignIn={handleSignIn}
+              onOpenPlans={(planId) => {
+                setSelectedPlanHint(planId);
+                setRoute({ type: 'plans' });
+              }}
+              onTrackExport={() => trackDailyMetric('exports')}
+              onNotify={notify}
+            />
+          ) : (
+            <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-3">
+              <h2 className="text-lg font-bold">Board VVI / PYQ Section Abhi Band Hai</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Admin dwara is feature ko temporarily disable kiya gaya hai.
+              </p>
+              <button
+                type="button"
+                onClick={() => setRoute(firstEnabledStudioRoute)}
+                className="px-4 py-2 text-xs font-semibold bg-indigo-600 text-white rounded-lg"
+              >
+                Available Studio par Jayein
+              </button>
+            </div>
+          )
         )}
 
         {route.type === 'plans' && (
@@ -1039,13 +1111,15 @@ export default function App() {
             />
           )
         )}
+        </>
+        )}
       </main>
 
       {/* Quiet Footer */}
-      {!isAdminRoute && (
+      {!isAdminRoute && !maintenanceActive && (
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 mt-12">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
-          <span>{siteName} · Free MCQ Video, Shorts &amp; Hindi PDF Studio for Educators</span>
+          <span>{siteName} · {footerTagline}</span>
           <div className="flex flex-wrap items-center gap-4">
             <button
               type="button"

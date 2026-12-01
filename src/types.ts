@@ -100,10 +100,18 @@ export interface AppConfig {
   supportEmail?: string;
   announcementText?: string;
   aiPhotoScanEnabled?: boolean;
+  mcqStudioEnabled?: boolean;
   notesStudioEnabled?: boolean;
+  pdfStudioEnabled?: boolean;
+  vviStudioEnabled?: boolean;
   aiPhotoProOnly?: boolean;
   aiPhotoFreeDailyLimit?: number;
   notesPdfProOnly?: boolean;
+  pdfStudioProOnly?: boolean;
+  vviProRequired?: boolean;
+  footerTagline?: string;
+  maintenanceMode?: boolean;
+  maintenanceMessage?: string;
   updatedAt?: unknown;
 }
 

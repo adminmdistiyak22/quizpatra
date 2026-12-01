@@ -529,6 +529,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
 
   const photoScanEnabled = appConfig.aiPhotoScanEnabled !== false;
   const aiPhotoProOnly = Boolean(appConfig.aiPhotoProOnly);
+  const pdfStudioProOnly = Boolean(appConfig.pdfStudioProOnly);
   const freeDailyLimit = Math.max(1, Math.min(100, Number(appConfig.aiPhotoFreeDailyLimit) || 5));
 
   // Persist draft in localStorage
@@ -962,6 +963,14 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   };
 
   const handleDownloadPdf = async () => {
+    if (pdfStudioProOnly && !isProActive) {
+      onNotify(
+        'info',
+        'High-Quality Vector A4 PDF Download sirf Pro Plan users ke liye hai. Go Pro dabakar plan active karein.'
+      );
+      onOpenPlans();
+      return;
+    }
     if (doc.blocks.length === 0) {
       onNotify('info', 'PDF banane ke liye kam se kam 1 block add karein.');
       return;
@@ -3040,6 +3049,11 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
                     Generating Vector A4 PDF...
+                  </>
+                ) : pdfStudioProOnly && !isProActive ? (
+                  <>
+                    <Download className="w-4 h-4" />
+                    Pro Plan se Vector PDF Download Karein
                   </>
                 ) : (
                   <>

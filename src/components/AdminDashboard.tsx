@@ -5,21 +5,25 @@ import {
   CreditCard,
   Crop,
   Crown,
+  Droplets,
   Eye,
   EyeOff,
   FilePlus2,
   FileText,
   Image as ImageIcon,
+  Layers,
   LayoutGrid,
+  LifeBuoy,
   Lock,
   Pencil,
   RefreshCw,
   Save,
   Search,
   Share2,
-  SlidersHorizontal,
+  Sparkles,
   Trash2,
   Upload,
+  Wallet,
   XCircle,
 } from 'lucide-react';
 import {
@@ -78,9 +82,28 @@ interface AdminDashboardProps {
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
-type AdminTab = 'overview' | 'users' | 'payments' | 'pages' | 'settings';
+type AdminTab =
+  | 'overview'
+  | 'users'
+  | 'payments'
+  | 'branding'
+  | 'studios'
+  | 'pricing'
+  | 'watermark'
+  | 'pages'
+  | 'support';
 
-const SECTION_ORDER: AdminTab[] = ['overview', 'users', 'payments', 'pages', 'settings'];
+const SECTION_ORDER: AdminTab[] = [
+  'overview',
+  'users',
+  'payments',
+  'branding',
+  'studios',
+  'pricing',
+  'watermark',
+  'pages',
+  'support',
+];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   appConfig,
@@ -105,8 +128,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     overview: null,
     users: null,
     payments: null,
+    branding: null,
+    studios: null,
+    pricing: null,
+    watermark: null,
     pages: null,
-    settings: null,
+    support: null,
   });
 
   // Refresh state per section (includes minimum visual spin so user sees clear spin feedback)
@@ -215,17 +242,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           const freshPayments = await fetchAllPaymentsOnce();
           setPayments(freshPayments);
         } else if (sectionId === 'pages') {
-          const [freshPages, freshTickets, freshConfig] = await Promise.all([
-            fetchAllPagesOnce(),
+          const freshPages = await fetchAllPagesOnce();
+          setPages(freshPages);
+        } else if (sectionId === 'support') {
+          const [freshTickets, freshConfig] = await Promise.all([
             fetchAllTicketsOnce(),
             fetchAppConfigOnce(),
           ]);
-          setPages(freshPages);
           setTickets(freshTickets);
           if (!dirtyConfig) {
             setDraftConfigState(freshConfig);
           }
-        } else if (sectionId === 'settings') {
+        } else {
           const freshConfig = await fetchAppConfigOnce();
           setDirtyConfig(false);
           setDraftConfigState(freshConfig);
@@ -559,34 +587,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     {
       id: 'overview',
       label: 'Dashboard',
-      heading: 'Dashboard',
+      heading: 'Dashboard & Analytics',
       icon: <LayoutGrid className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'users',
-      label: 'Account',
-      heading: 'Account',
+      label: 'Accounts',
+      heading: 'Accounts & Pro/VVI Access',
       icon: <Crown className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'payments',
-      label: 'Payment',
-      heading: 'Payment',
+      label: 'Payments',
+      heading: 'UPI Payment Requests',
       icon: <CreditCard className="w-4 h-4 shrink-0" />,
       badge: pendingPayments.length,
     },
     {
-      id: 'pages',
-      label: 'Pages & Support',
-      heading: 'Pages & Support',
-      icon: <FileText className="w-4 h-4 shrink-0" />,
-      badge: openTickets.length,
+      id: 'branding',
+      label: 'Branding & Share',
+      heading: 'Website Branding, Notice & Share Preview',
+      icon: <Sparkles className="w-4 h-4 shrink-0" />,
     },
     {
-      id: 'settings',
-      label: 'Settings',
-      heading: 'Settings',
-      icon: <SlidersHorizontal className="w-4 h-4 shrink-0" />,
+      id: 'studios',
+      label: 'Studios & Limits',
+      heading: 'Studios, AI Scan & Pro Feature Controls',
+      icon: <Layers className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'pricing',
+      label: 'Plans & UPI',
+      heading: 'Pro Plan Pricing & UPI Scanner',
+      icon: <Wallet className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'watermark',
+      label: 'Watermark',
+      heading: 'Free Plan Watermark Customizer',
+      icon: <Droplets className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'pages',
+      label: 'Custom Pages',
+      heading: 'Live Website Custom Pages',
+      icon: <FileText className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'support',
+      label: 'Social & Support',
+      heading: 'Social Links & Creator Support Inbox',
+      icon: <LifeBuoy className="w-4 h-4 shrink-0" />,
+      badge: openTickets.length,
     },
   ];
 
@@ -1088,7 +1140,821 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </section>
 
-          {/* SECTION 4: PAGES & SUPPORT */}
+          {/* SECTION 4: BRANDING, NOTICE, MAINTENANCE & SHARE PREVIEW */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.branding = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <form onSubmit={handleSaveConfig} className="space-y-6">
+              {/* Website Name, Logo, Announcement, Footer & Maintenance */}
+              <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-white">
+                      Website Name, Logo, Notice &amp; Maintenance
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Header naam/logo, top announcement strip, footer tagline aur maintenance mode yahan se control karein.
+                    </p>
+                  </div>
+
+                  {/* Live Header Preview */}
+                  <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-[#0B1220] border border-slate-800">
+                    <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                      Preview:
+                    </span>
+                    {draftConfig.siteLogoUrl && (
+                      <img
+                        src={draftConfig.siteLogoUrl}
+                        alt={draftConfig.siteName || 'Website Logo'}
+                        referrerPolicy="no-referrer"
+                        className="h-7 w-auto max-w-[100px] object-contain rounded"
+                      />
+                    )}
+                    <span className="text-sm font-extrabold tracking-tight text-white">
+                      {(draftConfig.siteName || '').trim() || 'QuizPatra'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Website Name
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={draftConfig.siteName ?? ''}
+                      onChange={(e) => setDraftConfig((c) => ({ ...c, siteName: e.target.value }))}
+                      placeholder="e.g. QuizPatra"
+                      className="w-full px-3.5 py-2.5 text-sm font-semibold bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-medium text-slate-300">
+                      Website Logo (Upload PNG/JPG ya URL dalein)
+                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => siteLogoInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0B1220] border border-slate-700 rounded-xl text-slate-200 hover:border-rose-500"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        {draftConfig.siteLogoUrl ? 'Change Website Logo' : 'Upload Website Logo'}
+                      </button>
+                      {draftConfig.siteLogoUrl && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openAdjustModal('logo')}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0B1220] border border-emerald-600/60 text-emerald-300 hover:border-emerald-400 rounded-xl cursor-pointer"
+                          >
+                            <Crop className="w-3.5 h-3.5" />
+                            Zoom / Move
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              rawUploadsRef.current.logo = undefined;
+                              setDraftConfig((c) => ({ ...c, siteLogoUrl: '' }));
+                            }}
+                            className="px-2.5 py-2 text-xs font-medium text-rose-400 hover:underline cursor-pointer"
+                          >
+                            Remove Logo
+                          </button>
+                        </>
+                      )}
+                      <input
+                        ref={siteLogoInputRef}
+                        type="file"
+                        accept="image/*"
+                        onChange={handleSiteLogoUpload}
+                        className="hidden"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      value={
+                        draftConfig.siteLogoUrl?.startsWith('data:')
+                          ? ''
+                          : draftConfig.siteLogoUrl || ''
+                      }
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, siteLogoUrl: e.target.value }))
+                      }
+                      placeholder={
+                        draftConfig.siteLogoUrl?.startsWith('data:')
+                          ? 'Uploaded logo ready (ya naya HTTPS URL paste karein)'
+                          : 'Optional Logo URL (https://...)'
+                      }
+                      className="w-full px-3.5 py-2 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Top Announcement Notice (Website Header ke neeche dikhega)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={240}
+                      value={draftConfig.announcementText || ''}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, announcementText: e.target.value }))
+                      }
+                      placeholder="e.g. Board VVI 2027 Pro Offer: ₹29 me 1 Subject!"
+                      className="w-full px-3.5 py-2.5 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Footer Tagline (Website Footer text)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={180}
+                      value={draftConfig.footerTagline ?? ''}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, footerTagline: e.target.value }))
+                      }
+                      placeholder="Free MCQ Video, Shorts & Hindi PDF Studio for Educators"
+                      className="w-full px-3.5 py-2.5 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+                </div>
+
+                {/* Maintenance Mode Switch */}
+                <div className="p-4 rounded-xl bg-[#0B1220] border border-slate-800 space-y-3">
+                  <label className="flex items-start justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-bold text-white">
+                        Website Maintenance Mode (Public Site Temporarily Band Karein)
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        ON karne par visitors ko sirf maintenance notice dikhega (#admin hamesha khula rahega).
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draftConfig.maintenanceMode)}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, maintenanceMode: e.target.checked }))
+                      }
+                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                    />
+                  </label>
+                  <div>
+                    <label className="block text-[11px] text-slate-300 mb-1">
+                      Maintenance Notice Message
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={320}
+                      value={draftConfig.maintenanceMessage ?? ''}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, maintenanceMessage: e.target.value }))
+                      }
+                      placeholder="Website maintenance par hai. Kripya kuch samay baad dobara visit karein."
+                      className="w-full px-3 py-2 text-xs bg-[#131C2E] border border-slate-700 focus:border-rose-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2 flex justify-end border-t border-slate-800">
+                  <button
+                    type="submit"
+                    disabled={savingConfig}
+                    className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingConfig ? 'Saving...' : 'Save Branding & Maintenance'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Share Preview (WhatsApp / Social Link Card) */}
+              <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base font-bold text-white flex items-center gap-2">
+                      <Share2 className="w-4 h-4 text-emerald-400" />
+                      WhatsApp &amp; Social Share Preview
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      WhatsApp aur social media par link share karne par fixed <span className="font-mono text-emerald-300">og-image.jpg</span> (1200×630) aur neeche diya gaya Title / Description dikhega.
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-mono-tabular px-2.5 py-1 rounded-lg bg-[#0B1220] border border-slate-800 text-slate-300">
+                    16:9 · 1200×630 px
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                  <div className="lg:col-span-7 space-y-2.5">
+                    <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                      <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+                      WhatsApp Share Card Preview (public/og-image.jpg)
+                    </span>
+
+                    <div className="rounded-2xl overflow-hidden border border-slate-700/80 bg-[#0B1220] shadow-lg">
+                      <div className="relative w-full aspect-[1200/630] bg-slate-950 flex items-center justify-center overflow-hidden">
+                        <img
+                          src="/og-image.jpg"
+                          alt="QuizPatra 1200x630 Share Preview"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                      <div className="p-3.5 bg-[#111B2E] border-t border-slate-800 space-y-1">
+                        <p className="text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
+                          quizpatra.onrender.com
+                        </p>
+                        <p className="text-sm font-bold text-white line-clamp-1">
+                          {(draftConfig.shareTitle ?? DEFAULT_SHARE_TITLE).trim() || DEFAULT_SHARE_TITLE}
+                        </p>
+                        <p className="text-xs text-slate-300 line-clamp-2">
+                          {(draftConfig.shareDescription ?? DEFAULT_SHARE_DESCRIPTION).trim() ||
+                            DEFAULT_SHARE_DESCRIPTION}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="lg:col-span-5 space-y-4">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                        1. Share Title
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={140}
+                        value={draftConfig.shareTitle ?? DEFAULT_SHARE_TITLE}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, shareTitle: e.target.value }))
+                        }
+                        placeholder={DEFAULT_SHARE_TITLE}
+                        className="w-full px-3.5 py-2.5 text-sm font-semibold bg-[#0B1220] border border-slate-800 focus:border-emerald-500 outline-none rounded-xl text-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                        2. Share Description
+                      </label>
+                      <textarea
+                        rows={4}
+                        maxLength={320}
+                        value={draftConfig.shareDescription ?? DEFAULT_SHARE_DESCRIPTION}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, shareDescription: e.target.value }))
+                        }
+                        placeholder={DEFAULT_SHARE_DESCRIPTION}
+                        className="w-full px-3.5 py-2.5 text-sm bg-[#0B1220] border border-slate-800 focus:border-emerald-500 outline-none rounded-xl text-white resize-none"
+                      />
+                    </div>
+
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Share image hamesha static <span className="font-mono text-slate-300">og-image.jpg</span> file se aati hai taaki WhatsApp crawler use bina rukawat ke dikha sake.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="pt-3 flex justify-end border-t border-slate-800">
+                  <button
+                    type="submit"
+                    disabled={savingConfig}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingConfig ? 'Saving...' : 'Save Share Preview'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </section>
+
+          {/* SECTION 5: STUDIOS, AI SCAN & FEATURE LOCK CONTROLS */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.studios = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <form onSubmit={handleSaveConfig} className="space-y-6">
+              {/* 4 Separate Studio Control Cards */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* 1. MCQ / Quiz Studio */}
+                <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-white">1. MCQ / Quiz Studio</h3>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                        draftConfig.mcqStudioEnabled !== false
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-rose-500/20 text-rose-300'
+                      }`}
+                    >
+                      {draftConfig.mcqStudioEnabled !== false ? 'ENABLED' : 'DISABLED'}
+                    </span>
+                  </div>
+                  <label className="p-3 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer text-xs">
+                    <div>
+                      <div className="font-semibold text-white">MCQ / Quiz Section Chalu Rakhein</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Website menu aur tab bar me MCQ Video &amp; PDF Studio dikhayein.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.mcqStudioEnabled !== false}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, mcqStudioEnabled: e.target.checked }))
+                      }
+                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                    />
+                  </label>
+                </div>
+
+                {/* 2. Theory & Notes Studio */}
+                <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-white">2. Theory &amp; Notes Studio</h3>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                        draftConfig.notesStudioEnabled !== false
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-rose-500/20 text-rose-300'
+                      }`}
+                    >
+                      {draftConfig.notesStudioEnabled !== false ? 'ENABLED' : 'DISABLED'}
+                    </span>
+                  </div>
+                  <div className="space-y-2.5 text-xs">
+                    <label className="p-3 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="font-semibold text-white">Theory &amp; Notes Section Chalu</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          Long-answer notes aur topic slides studio ko website par dikhayein.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={draftConfig.notesStudioEnabled !== false}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, notesStudioEnabled: e.target.checked }))
+                        }
+                        className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                      />
+                    </label>
+                    <label className="p-3 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="font-semibold text-white">Notes PDF Download: Pro Only</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          ON karne par Theory &amp; Notes PDF download sirf Pro Plan users ke liye khulega.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draftConfig.notesPdfProOnly)}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, notesPdfProOnly: e.target.checked }))
+                        }
+                        className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* 3. PDF Studio */}
+                <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-white">3. Easy All-Subject PDF Studio</h3>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                        draftConfig.pdfStudioEnabled !== false
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-rose-500/20 text-rose-300'
+                      }`}
+                    >
+                      {draftConfig.pdfStudioEnabled !== false ? 'ENABLED' : 'DISABLED'}
+                    </span>
+                  </div>
+                  <div className="space-y-2.5 text-xs">
+                    <label className="p-3 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="font-semibold text-white">PDF Studio Section Chalu</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          A4 DTP Question Paper &amp; Study Material PDF Studio ko website par dikhayein.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={draftConfig.pdfStudioEnabled !== false}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, pdfStudioEnabled: e.target.checked }))
+                        }
+                        className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                      />
+                    </label>
+                    <label className="p-3 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="font-semibold text-white">PDF Studio Download: Pro Only</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          ON karne par Vector A4 PDF download sirf Pro Plan users kar payenge.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draftConfig.pdfStudioProOnly)}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, pdfStudioProOnly: e.target.checked }))
+                        }
+                        className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* 4. Board VVI / PYQ */}
+                <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-white">4. Board VVI / PYQ Studio</h3>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                        draftConfig.vviStudioEnabled !== false
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-rose-500/20 text-rose-300'
+                      }`}
+                    >
+                      {draftConfig.vviStudioEnabled !== false ? 'ENABLED' : 'DISABLED'}
+                    </span>
+                  </div>
+                  <div className="space-y-2.5 text-xs">
+                    <label className="p-3 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="font-semibold text-white">Board VVI / PYQ Section Chalu</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          Bihar Board &amp; CBSE 85%+ VVI Question Bank section ko website par dikhayein.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={draftConfig.vviStudioEnabled !== false}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, vviStudioEnabled: e.target.checked }))
+                        }
+                        className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                      />
+                    </label>
+                    <label className="p-3 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="font-semibold text-white">Board VVI: Pro Plan / Credit Lock</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          ON rehne par sirf ₹29 / ₹99 VVI Credit wale users hi VVI generate kar payenge.
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={draftConfig.vviProRequired !== false}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({ ...c, vviProRequired: e.target.checked }))
+                        }
+                        className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* AI Photo Scan & Daily Limit Controls */}
+              <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4">
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    AI Photo Scan &amp; Free Daily Limit Controls
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Sabhi studios me copy/book photo scan aur free users ki daily AI limit yahan se set karein.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs">
+                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="font-semibold text-white">Photo Scan AI (Copy/Book)</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        Photo upload / AI scan feature sabhi studios me chalu ya band karein.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={draftConfig.aiPhotoScanEnabled !== false}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, aiPhotoScanEnabled: e.target.checked }))
+                      }
+                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                    />
+                  </label>
+
+                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="font-semibold text-white">Photo Scan: Pro Plan Only</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        ON karne par Photo Scan sirf Pro Plan users use kar payenge.
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draftConfig.aiPhotoProOnly)}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, aiPhotoProOnly: e.target.checked }))
+                      }
+                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                    />
+                  </label>
+
+                  <div className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 space-y-1.5">
+                    <label className="block font-semibold text-white">
+                      Free Daily AI / Photo Scan Limit
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        value={Number(draftConfig.aiPhotoFreeDailyLimit || 5)}
+                        onChange={(e) =>
+                          setDraftConfig((c) => ({
+                            ...c,
+                            aiPhotoFreeDailyLimit: Math.max(
+                              1,
+                              Math.min(100, Number(e.target.value) || 5)
+                            ),
+                          }))
+                        }
+                        className="w-24 px-3 py-1.5 text-xs font-mono-tabular bg-[#131C2E] border border-slate-700 rounded-lg text-white"
+                      />
+                      <span className="text-[11px] text-slate-400">scans / day (Pro = Unlimited)</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-3 flex justify-end border-t border-slate-800">
+                  <button
+                    type="submit"
+                    disabled={savingConfig}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingConfig ? 'Saving...' : 'Save Studio & Feature Controls'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </section>
+
+          {/* SECTION 6: PRO PLAN PRICING & UPI SCANNER */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.pricing = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <form
+              onSubmit={handleSaveConfig}
+              className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5"
+            >
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  Paid Plan Prices (INR) &amp; UPI Payment Scanner
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Sabhi Studio Pro Plans aur Board VVI / PYQ Subject Plans ka price, UPI ID aur QR scanner yahan se update karein.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+                {[
+                  { key: 'plan1DayPrice', label: '1 Day Pro (₹)', fallback: 15 },
+                  { key: 'plan7DaysPrice', label: '7 Days Pro (₹)', fallback: 79 },
+                  { key: 'plan1MonthPrice', label: '1 Month Pro (₹)', fallback: 199 },
+                  { key: 'plan6MonthsPrice', label: '6 Months Pro (₹)', fallback: 999 },
+                  { key: 'plan1YearPrice', label: '1 Year Pro (₹)', fallback: 1799 },
+                  { key: 'planVvi1Price', label: 'Board VVI 1 Subject (₹)', fallback: 29 },
+                  { key: 'planVvi6Price', label: 'Board VVI 5+1 Free (₹)', fallback: 99 },
+                ].map((item) => (
+                  <div key={item.key}>
+                    <label className="block text-xs text-slate-300 mb-1">{item.label}</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={Number(draftConfig[item.key as keyof AppConfig] ?? item.fallback)}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, [item.key]: Number(e.target.value) }))
+                      }
+                      className="w-full px-3 py-2 text-sm font-mono-tabular bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2 border-t border-slate-800">
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">UPI ID</label>
+                  <input
+                    type="text"
+                    value={draftConfig.upiId}
+                    onChange={(e) => setDraftConfig((c) => ({ ...c, upiId: e.target.value }))}
+                    className="w-full px-3 py-2 text-sm font-mono bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1">
+                    Payee / Merchant Name
+                  </label>
+                  <input
+                    type="text"
+                    value={draftConfig.upiMerchantName}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, upiMerchantName: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-sm bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-2">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => qrInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0B1220] border border-slate-700 rounded-xl text-slate-200 hover:border-rose-500"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {draftConfig.upiQrUrl ? 'Change UPI QR Image' : 'Upload UPI QR Scanner'}
+                  </button>
+                  {draftConfig.upiQrUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setDraftConfig((c) => ({ ...c, upiQrUrl: '' }))}
+                      className="text-xs text-rose-400 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  )}
+                  <input
+                    ref={qrInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleQrUpload}
+                    className="hidden"
+                  />
+                </div>
+                {draftConfig.upiQrUrl && (
+                  <img
+                    src={draftConfig.upiQrUrl}
+                    alt="Admin UPI QR"
+                    referrerPolicy="no-referrer"
+                    className="w-16 h-16 rounded-lg border border-slate-700 object-contain bg-white"
+                  />
+                )}
+              </div>
+
+              <div className="pt-3 flex justify-end border-t border-slate-800">
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingConfig ? 'Saving...' : 'Save Plan Prices & UPI'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* SECTION 7: WATERMARK CUSTOMIZER */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.watermark = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <form
+              onSubmit={handleSaveConfig}
+              className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-white">
+                    Live Watermark Customizer (Free Plan Videos &amp; PDFs)
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Free Plan ke exports par dikhne wala diagonal watermark text, opacity aur logo yahan se badlein.
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#0B1220] border border-slate-700 text-xs font-medium text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draftConfig.watermarkEnabled}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, watermarkEnabled: e.target.checked }))
+                    }
+                    className="accent-rose-600"
+                  />
+                  Watermark Active
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1.5">
+                    Watermark Text (Appears on Free Videos &amp; PDFs)
+                  </label>
+                  <input
+                    type="text"
+                    value={draftConfig.watermarkText}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, watermarkText: e.target.value }))
+                    }
+                    className="w-full px-3.5 py-2.5 text-sm bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs text-slate-300 mb-1.5">
+                    Diagonal Watermark Opacity: {draftConfig.watermarkOpacity}%
+                  </label>
+                  <input
+                    type="range"
+                    min={2}
+                    max={25}
+                    value={draftConfig.watermarkOpacity}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, watermarkOpacity: Number(e.target.value) }))
+                    }
+                    className="w-full accent-rose-600 mt-2"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => wmLogoInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0B1220] border border-slate-700 rounded-xl text-slate-200 hover:border-rose-500"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    {draftConfig.watermarkLogoUrl
+                      ? 'Change Watermark Logo'
+                      : 'Upload Watermark Logo'}
+                  </button>
+                  {draftConfig.watermarkLogoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setDraftConfig((c) => ({ ...c, watermarkLogoUrl: '' }))}
+                      className="text-xs text-rose-400 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  )}
+                  <input
+                    ref={wmLogoInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleWmLogoUpload}
+                    className="hidden"
+                  />
+                </div>
+                {draftConfig.watermarkLogoUrl && (
+                  <img
+                    src={draftConfig.watermarkLogoUrl}
+                    alt="Watermark logo"
+                    referrerPolicy="no-referrer"
+                    className="w-12 h-12 rounded-lg border border-slate-700 object-cover"
+                  />
+                )}
+              </div>
+
+              <div className="pt-3 flex justify-end border-t border-slate-800">
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingConfig ? 'Saving Live...' : 'Save Watermark Settings'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* SECTION 8: CUSTOM PAGES */}
           <section
             ref={(el) => {
               sectionRefs.current.pages = el;
@@ -1209,150 +2075,172 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
               </form>
 
-              {/* Existing Pages List + Social Links Editor */}
-              <div className="lg:col-span-7 space-y-6">
-                <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3">
-                  <h3 className="text-base font-bold text-white">
-                    Live Website Pages ({pages.length})
-                  </h3>
-                  {pages.length === 0 ? (
-                    <p className="text-xs text-slate-400">
-                      Abhi koi custom page nahi hai. Left form se naya page add karein — wo turant
-                      top navigation me dikhne lagega.
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {pages.map((p) => (
-                        <div
-                          key={p.id}
-                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#0B1220] border border-slate-800 rounded-xl text-xs"
-                        >
-                          <div className="min-w-0">
-                            <p className="font-semibold text-white truncate">
-                              {p.title}{' '}
-                              <span className="font-mono text-slate-400">/{p.slug}</span>
-                            </p>
-                            <p className="text-[11px] text-slate-400">
-                              {p.visible ? 'Visible in menu' : 'Hidden'} · Order #{p.order}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleTogglePageVisibility(p)}
-                              className="p-1.5 rounded-lg border border-slate-800 text-slate-300 hover:border-rose-500"
-                              title={p.visible ? 'Hide page' : 'Show page'}
-                            >
-                              {p.visible ? (
-                                <Eye className="w-3.5 h-3.5" />
-                              ) : (
-                                <EyeOff className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => startEditPage(p)}
-                              className="p-1.5 rounded-lg border border-slate-800 text-slate-300 hover:border-rose-500"
-                              title="Edit page"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeletePage(p.id)}
-                              className="p-1.5 rounded-lg border border-slate-800 text-rose-400 hover:bg-rose-950/40"
-                              title="Delete page"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+              <div className="lg:col-span-7 bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3">
+                <h3 className="text-base font-bold text-white">
+                  Live Website Pages ({pages.length})
+                </h3>
+                {pages.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    Abhi koi custom page nahi hai. Left form se naya page add karein — wo turant
+                    top navigation aur footer me dikhne lagega.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {pages.map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-[#0B1220] border border-slate-800 rounded-xl text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-semibold text-white truncate">
+                            {p.title}{' '}
+                            <span className="font-mono text-slate-400">/{p.slug}</span>
+                          </p>
+                          <p className="text-[11px] text-slate-400">
+                            {p.visible ? 'Visible in menu' : 'Hidden'} · Order #{p.order}
+                          </p>
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Social & Tutorial Links Quick Editor */}
-                <form
-                  onSubmit={handleSaveConfig}
-                  className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3"
-                >
-                  <h3 className="text-base font-bold text-white">
-                    Social Channels &amp; Tutorial Video Links
-                  </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                    <div>
-                      <label className="block text-slate-300 mb-1">YouTube Channel URL</label>
-                      <input
-                        type="url"
-                        value={draftConfig.youtubeUrl || ''}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({ ...c, youtubeUrl: e.target.value }))
-                        }
-                        className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-300 mb-1">Facebook Page URL</label>
-                      <input
-                        type="url"
-                        value={draftConfig.facebookUrl || ''}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({ ...c, facebookUrl: e.target.value }))
-                        }
-                        className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-300 mb-1">Telegram Channel URL</label>
-                      <input
-                        type="url"
-                        value={draftConfig.telegramUrl || ''}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({ ...c, telegramUrl: e.target.value }))
-                        }
-                        className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-slate-300 mb-1">Instagram URL</label>
-                      <input
-                        type="url"
-                        value={draftConfig.instagramUrl || ''}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({ ...c, instagramUrl: e.target.value }))
-                        }
-                        className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
-                      />
-                    </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-slate-300 mb-1">
-                        "How to Use" YouTube Tutorial Video URL (Embeds on Help Page)
-                      </label>
-                      <input
-                        type="url"
-                        value={draftConfig.tutorialVideoUrl || ''}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({ ...c, tutorialVideoUrl: e.target.value }))
-                        }
-                        placeholder="https://www.youtube.com/watch?v=..."
-                        className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
-                      />
-                    </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleTogglePageVisibility(p)}
+                            className="p-1.5 rounded-lg border border-slate-800 text-slate-300 hover:border-rose-500"
+                            title={p.visible ? 'Hide page' : 'Show page'}
+                          >
+                            {p.visible ? (
+                              <Eye className="w-3.5 h-3.5" />
+                            ) : (
+                              <EyeOff className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => startEditPage(p)}
+                            className="p-1.5 rounded-lg border border-slate-800 text-slate-300 hover:border-rose-500"
+                            title="Edit page"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePage(p.id)}
+                            className="p-1.5 rounded-lg border border-slate-800 text-rose-400 hover:bg-rose-950/40"
+                            title="Delete page"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={savingConfig}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] text-white rounded-xl transition-colors"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      Update Links Live
-                    </button>
-                  </div>
-                </form>
+                )}
               </div>
             </div>
+          </section>
+
+          {/* SECTION 9: SOCIAL LINKS & CREATOR SUPPORT INBOX */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.support = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            {/* Social, Tutorial & Support Email */}
+            <form
+              onSubmit={handleSaveConfig}
+              className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4"
+            >
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  Social Channels, Tutorial Video &amp; Support Email
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Help page par dikhne wale YouTube, Facebook, Telegram, Instagram links, Support Email aur Video Tutorial yahan se update karein.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block text-slate-300 mb-1">YouTube Channel URL</label>
+                  <input
+                    type="url"
+                    value={draftConfig.youtubeUrl || ''}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, youtubeUrl: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 mb-1">Facebook Page URL</label>
+                  <input
+                    type="url"
+                    value={draftConfig.facebookUrl || ''}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, facebookUrl: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 mb-1">Telegram Channel URL</label>
+                  <input
+                    type="url"
+                    value={draftConfig.telegramUrl || ''}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, telegramUrl: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 mb-1">Instagram URL</label>
+                  <input
+                    type="url"
+                    value={draftConfig.instagramUrl || ''}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, instagramUrl: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 mb-1">Support Contact Email</label>
+                  <input
+                    type="email"
+                    value={draftConfig.supportEmail || ''}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, supportEmail: e.target.value }))
+                    }
+                    placeholder="support@example.com"
+                    className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 mb-1">
+                    "How to Use" YouTube Tutorial URL
+                  </label>
+                  <input
+                    type="url"
+                    value={draftConfig.tutorialVideoUrl || ''}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, tutorialVideoUrl: e.target.value }))
+                    }
+                    placeholder="https://www.youtube.com/watch?v=..."
+                    className="w-full px-3 py-2 bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end pt-2 border-t border-slate-800">
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] text-white rounded-xl transition-colors"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingConfig ? 'Saving...' : 'Save Social & Support Links'}
+                </button>
+              </div>
+            </form>
 
             {/* Support Tickets Queue */}
             <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3">
@@ -1423,577 +2311,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               )}
             </div>
-          </section>
-
-          {/* SECTION 5: SETTINGS (BRANDING, PRICING, UPI, WATERMARK) */}
-          <section
-            ref={(el) => {
-              sectionRefs.current.settings = el;
-            }}
-            className="w-full shrink-0 snap-start space-y-6"
-          >
-            <form onSubmit={handleSaveConfig} className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Website Name & Logo Branding */}
-              <div className="lg:col-span-2 bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-bold text-white">
-                      Website Name &amp; Logo (Live Branding)
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      Yahan se website ka naam aur header/tab logo lagayein ya badlein.
-                    </p>
-                  </div>
-
-                  {/* Live Header Preview */}
-                  <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-[#0B1220] border border-slate-800">
-                    <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
-                      Preview:
-                    </span>
-                    {draftConfig.siteLogoUrl && (
-                      <img
-                        src={draftConfig.siteLogoUrl}
-                        alt={draftConfig.siteName || 'Website Logo'}
-                        referrerPolicy="no-referrer"
-                        className="h-7 w-auto max-w-[100px] object-contain rounded"
-                      />
-                    )}
-                    <span className="text-sm font-extrabold tracking-tight text-white">
-                      {(draftConfig.siteName || '').trim() || 'QuizPatra'}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Website Name
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={60}
-                      value={draftConfig.siteName ?? ''}
-                      onChange={(e) => setDraftConfig((c) => ({ ...c, siteName: e.target.value }))}
-                      placeholder="e.g. QuizPatra"
-                      className="w-full px-3.5 py-2.5 text-sm font-semibold bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <label className="block text-xs font-medium text-slate-300">
-                      Website Logo (Upload PNG/JPG ya URL dalein)
-                    </label>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => siteLogoInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0B1220] border border-slate-700 rounded-xl text-slate-200 hover:border-rose-500"
-                      >
-                        <Upload className="w-3.5 h-3.5" />
-                        {draftConfig.siteLogoUrl ? 'Change Website Logo' : 'Upload Website Logo'}
-                      </button>
-                      {draftConfig.siteLogoUrl && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => openAdjustModal('logo')}
-                            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0B1220] border border-emerald-600/60 text-emerald-300 hover:border-emerald-400 rounded-xl cursor-pointer"
-                          >
-                            <Crop className="w-3.5 h-3.5" />
-                            Zoom / Move
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              rawUploadsRef.current.logo = undefined;
-                              setDraftConfig((c) => ({ ...c, siteLogoUrl: '' }));
-                            }}
-                            className="px-2.5 py-2 text-xs font-medium text-rose-400 hover:underline cursor-pointer"
-                          >
-                            Remove Logo
-                          </button>
-                        </>
-                      )}
-                      <input
-                        ref={siteLogoInputRef}
-                        type="file"
-                        accept="image/*"
-                        onChange={handleSiteLogoUpload}
-                        className="hidden"
-                      />
-                    </div>
-                    <input
-                      type="text"
-                      value={
-                        draftConfig.siteLogoUrl?.startsWith('data:')
-                          ? ''
-                          : draftConfig.siteLogoUrl || ''
-                      }
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, siteLogoUrl: e.target.value }))
-                      }
-                      placeholder={
-                        draftConfig.siteLogoUrl?.startsWith('data:')
-                          ? 'Uploaded logo ready (ya naya HTTPS URL paste karein)'
-                          : 'Optional Logo URL (https://...)'
-                      }
-                      className="w-full px-3.5 py-2 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
-                    />
-                  </div>
-                </div>
-
-                <div className="pt-3 flex justify-end border-t border-slate-800">
-                  <button
-                    type="submit"
-                    disabled={savingConfig}
-                    className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
-                  >
-                    <Save className="w-4 h-4" />
-                    {savingConfig ? 'Saving...' : 'Save Changes'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Share Preview (WhatsApp / Social Link Card) */}
-              <div className="lg:col-span-2 bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-bold text-white flex items-center gap-2">
-                      <Share2 className="w-4 h-4 text-emerald-400" />
-                      Share Preview
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      WhatsApp aur social media par website link share karne par fixed <span className="font-mono text-emerald-300">og-image.jpg</span> (1200×630) aur neeche diya gaya Title / Description dikhega.
-                    </p>
-                  </div>
-                  <span className="text-[11px] font-mono-tabular px-2.5 py-1 rounded-lg bg-[#0B1220] border border-slate-800 text-slate-300">
-                    16:9 · 1200×630 px
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                  {/* Left: Fixed og-image.jpg WhatsApp Preview Card */}
-                  <div className="lg:col-span-7 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                        <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
-                        WhatsApp Share Card Preview (public/og-image.jpg)
-                      </span>
-                    </div>
-
-                    <div className="rounded-2xl overflow-hidden border border-slate-700/80 bg-[#0B1220] shadow-lg">
-                      <div className="relative w-full aspect-[1200/630] bg-slate-950 flex items-center justify-center overflow-hidden">
-                        <img
-                          src="/og-image.jpg"
-                          alt="QuizPatra 1200x630 Share Preview"
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                      <div className="p-3.5 bg-[#111B2E] border-t border-slate-800 space-y-1">
-                        <p className="text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
-                          quizpatra.onrender.com
-                        </p>
-                        <p className="text-sm font-bold text-white line-clamp-1">
-                          {(draftConfig.shareTitle ?? DEFAULT_SHARE_TITLE).trim() || DEFAULT_SHARE_TITLE}
-                        </p>
-                        <p className="text-xs text-slate-300 line-clamp-2">
-                          {(draftConfig.shareDescription ?? DEFAULT_SHARE_DESCRIPTION).trim() ||
-                            DEFAULT_SHARE_DESCRIPTION}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Right: Share Title & Share Description Text Boxes */}
-                  <div className="lg:col-span-5 space-y-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-200 mb-1.5">
-                        1. Share Title
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={140}
-                        value={draftConfig.shareTitle ?? DEFAULT_SHARE_TITLE}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({ ...c, shareTitle: e.target.value }))
-                        }
-                        placeholder={DEFAULT_SHARE_TITLE}
-                        className="w-full px-3.5 py-2.5 text-sm font-semibold bg-[#0B1220] border border-slate-800 focus:border-emerald-500 outline-none rounded-xl text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-200 mb-1.5">
-                        2. Share Description
-                      </label>
-                      <textarea
-                        rows={4}
-                        maxLength={320}
-                        value={draftConfig.shareDescription ?? DEFAULT_SHARE_DESCRIPTION}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({ ...c, shareDescription: e.target.value }))
-                        }
-                        placeholder={DEFAULT_SHARE_DESCRIPTION}
-                        className="w-full px-3.5 py-2.5 text-sm bg-[#0B1220] border border-slate-800 focus:border-emerald-500 outline-none rounded-xl text-white resize-none"
-                      />
-                    </div>
-
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Share image hamesha static <span className="font-mono text-slate-300">og-image.jpg</span> file se aati hai taaki WhatsApp crawler use bina rukawat ke dikha sake.
-                    </p>
-                  </div>
-                </div>
-
-                <div className="pt-3 flex justify-end border-t border-slate-800">
-                  <button
-                    type="submit"
-                    disabled={savingConfig}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors cursor-pointer"
-                  >
-                    <Save className="w-4 h-4" />
-                    {savingConfig ? 'Saving...' : 'Save Changes'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Photo Scan AI, Notes Studio & Pro Controls */}
-              <div className="lg:col-span-2 bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4">
-                <div>
-                  <h3 className="text-base font-bold text-white">
-                    Photo Scan AI, Notes &amp; Topic Studio &amp; Pro Controls
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    Copy/book photo upload feature, Notes &amp; Topic section, aur Pro Plan limits yahan se
-                    control karein.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
-                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
-                    <div>
-                      <div className="font-semibold text-white">Photo Scan AI (Copy/Book)</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        MCQ &amp; Notes dono me photo upload feature chalu/band karein.
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={draftConfig.aiPhotoScanEnabled !== false}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, aiPhotoScanEnabled: e.target.checked }))
-                      }
-                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
-                    />
-                  </label>
-
-                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
-                    <div>
-                      <div className="font-semibold text-white">Notes &amp; Topic Section</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        Bade long-answer topics (jaise What is Light) ka alag section dikhayein.
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={draftConfig.notesStudioEnabled !== false}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, notesStudioEnabled: e.target.checked }))
-                      }
-                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
-                    />
-                  </label>
-
-                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
-                    <div>
-                      <div className="font-semibold text-white">Photo Scan: Pro Plan Only</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        On karne par Photo Scan sirf Pro Plan users use kar payenge.
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(draftConfig.aiPhotoProOnly)}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, aiPhotoProOnly: e.target.checked }))
-                      }
-                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
-                    />
-                  </label>
-
-                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
-                    <div>
-                      <div className="font-semibold text-white">Topic Notes PDF: Pro Only</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        High-Quality Typed Notes PDF download sirf Pro Plan par lock karein.
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(draftConfig.notesPdfProOnly)}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, notesPdfProOnly: e.target.checked }))
-                      }
-                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
-                    />
-                  </label>
-
-                  <div className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 space-y-1.5">
-                    <label className="block font-semibold text-white">
-                      Free Daily Photo Scan Limit
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min={1}
-                        max={100}
-                        value={Number(draftConfig.aiPhotoFreeDailyLimit || 5)}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({
-                            ...c,
-                            aiPhotoFreeDailyLimit: Math.max(
-                              1,
-                              Math.min(100, Number(e.target.value) || 5)
-                            ),
-                          }))
-                        }
-                        className="w-24 px-3 py-1.5 text-xs font-mono-tabular bg-[#131C2E] border border-slate-700 rounded-lg text-white"
-                      />
-                      <span className="text-[11px] text-slate-400">scans / day (Pro = Unlimited)</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="pt-2 flex justify-end border-t border-slate-800">
-                  <button
-                    type="submit"
-                    disabled={savingConfig}
-                    className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
-                  >
-                    <Save className="w-4 h-4" />
-                    {savingConfig ? 'Saving...' : 'Save Feature & Pro Controls'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Plan Prices & UPI */}
-              <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4">
-                <h3 className="text-base font-bold text-white">
-                  Paid Plan Prices (INR) &amp; UPI Scanner
-                </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  {[
-                    { key: 'plan1DayPrice', label: '1 Day (₹)', fallback: 15 },
-                    { key: 'plan7DaysPrice', label: '7 Days (₹)', fallback: 79 },
-                    { key: 'plan1MonthPrice', label: '1 Month (₹)', fallback: 199 },
-                    { key: 'plan6MonthsPrice', label: '6 Months (₹)', fallback: 999 },
-                    { key: 'plan1YearPrice', label: '1 Year (₹)', fallback: 1799 },
-                    { key: 'planVvi1Price', label: 'VVI 1 Subject (₹)', fallback: 29 },
-                    { key: 'planVvi6Price', label: 'VVI 5+1 Free (₹)', fallback: 99 },
-                  ].map((item) => (
-                    <div key={item.key}>
-                      <label className="block text-xs text-slate-300 mb-1">{item.label}</label>
-                      <input
-                        type="number"
-                        min={1}
-                        value={Number(draftConfig[item.key as keyof AppConfig] ?? item.fallback)}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({ ...c, [item.key]: Number(e.target.value) }))
-                        }
-                        className="w-full px-3 py-2 text-sm font-mono-tabular bg-[#0B1220] border border-slate-800 rounded-xl text-white"
-                      />
-                    </div>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">UPI ID</label>
-                    <input
-                      type="text"
-                      value={draftConfig.upiId}
-                      onChange={(e) => setDraftConfig((c) => ({ ...c, upiId: e.target.value }))}
-                      className="w-full px-3 py-2 text-sm font-mono bg-[#0B1220] border border-slate-800 rounded-xl text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-300 mb-1">
-                      Payee / Merchant Name
-                    </label>
-                    <input
-                      type="text"
-                      value={draftConfig.upiMerchantName}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, upiMerchantName: e.target.value }))
-                      }
-                      className="w-full px-3 py-2 text-sm bg-[#0B1220] border border-slate-800 rounded-xl text-white"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-3 pt-2">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => qrInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0B1220] border border-slate-700 rounded-xl text-slate-200 hover:border-rose-500"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      {draftConfig.upiQrUrl ? 'Change UPI QR Image' : 'Upload UPI QR Scanner'}
-                    </button>
-                    {draftConfig.upiQrUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setDraftConfig((c) => ({ ...c, upiQrUrl: '' }))}
-                        className="text-xs text-rose-400 hover:underline"
-                      >
-                        Remove
-                      </button>
-                    )}
-                    <input
-                      ref={qrInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleQrUpload}
-                      className="hidden"
-                    />
-                  </div>
-                  {draftConfig.upiQrUrl && (
-                    <img
-                      src={draftConfig.upiQrUrl}
-                      alt="Admin UPI QR"
-                      referrerPolicy="no-referrer"
-                      className="w-16 h-16 rounded-lg border border-slate-700 object-contain bg-white"
-                    />
-                  )}
-                </div>
-
-                <div className="pt-3 flex justify-end border-t border-slate-800">
-                  <button
-                    type="submit"
-                    disabled={savingConfig}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
-                  >
-                    <Save className="w-4 h-4" />
-                    {savingConfig ? 'Saving...' : 'Save Plan Prices & UPI'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Live Watermark & Announcement Editor */}
-              <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-base font-bold text-white">
-                    Live Watermark Customizer (Free Users)
-                  </h3>
-                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={draftConfig.watermarkEnabled}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, watermarkEnabled: e.target.checked }))
-                      }
-                      className="accent-rose-600"
-                    />
-                    Watermark Active
-                  </label>
-                </div>
-
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1">
-                    Watermark Text (Appears on Free Videos &amp; PDFs)
-                  </label>
-                  <input
-                    type="text"
-                    value={draftConfig.watermarkText}
-                    onChange={(e) =>
-                      setDraftConfig((c) => ({ ...c, watermarkText: e.target.value }))
-                    }
-                    className="w-full px-3 py-2 text-sm bg-[#0B1220] border border-slate-800 rounded-xl text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1">
-                    Diagonal Watermark Opacity: {draftConfig.watermarkOpacity}%
-                  </label>
-                  <input
-                    type="range"
-                    min={3}
-                    max={25}
-                    value={draftConfig.watermarkOpacity}
-                    onChange={(e) =>
-                      setDraftConfig((c) => ({ ...c, watermarkOpacity: Number(e.target.value) }))
-                    }
-                    className="w-full accent-rose-600"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => wmLogoInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0B1220] border border-slate-700 rounded-xl text-slate-200 hover:border-rose-500"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      {draftConfig.watermarkLogoUrl
-                        ? 'Change Watermark Logo'
-                        : 'Upload Watermark Logo'}
-                    </button>
-                    {draftConfig.watermarkLogoUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setDraftConfig((c) => ({ ...c, watermarkLogoUrl: '' }))}
-                        className="text-xs text-rose-400 hover:underline"
-                      >
-                        Remove
-                      </button>
-                    )}
-                    <input
-                      ref={wmLogoInputRef}
-                      type="file"
-                      accept="image/*"
-                      onChange={handleWmLogoUpload}
-                      className="hidden"
-                    />
-                  </div>
-                  {draftConfig.watermarkLogoUrl && (
-                    <img
-                      src={draftConfig.watermarkLogoUrl}
-                      alt="Watermark logo"
-                      referrerPolicy="no-referrer"
-                      className="w-10 h-10 rounded-lg border border-slate-700 object-cover"
-                    />
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs text-slate-300 mb-1">
-                    Top Announcement Notice (Optional — shows live on Studio)
-                  </label>
-                  <input
-                    type="text"
-                    value={draftConfig.announcementText || ''}
-                    onChange={(e) =>
-                      setDraftConfig((c) => ({ ...c, announcementText: e.target.value }))
-                    }
-                    placeholder="e.g. Diwali Offer: 1 Month Pro now at ₹149!"
-                    className="w-full px-3 py-2 text-sm bg-[#0B1220] border border-slate-800 rounded-xl text-white"
-                  />
-                </div>
-
-                <div className="pt-2 flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={savingConfig}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
-                  >
-                    <Save className="w-4 h-4" />
-                    {savingConfig ? 'Saving Live...' : 'Save & Publish Changes Live'}
-                  </button>
-                </div>
-              </div>
-            </form>
           </section>
         </div>
       </div>

@@ -163,11 +163,12 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
   const [exportingPdf, setExportingPdf] = useState(false);
 
   const vviCredits = getUserVviCredits(profile);
-  const hasVviAccess = Boolean(user && user.emailVerified && vviCredits >= 1);
+  const vviProRequired = appConfig.vviProRequired !== false;
+  const hasVviAccess = !vviProRequired || Boolean(user && user.emailVerified && vviCredits >= 1);
   const vvi1Price = getPlanPrice(appConfig, 'vvi1');
   const vvi6Price = getPlanPrice(appConfig, 'vvi6');
   const hasPaidVviAccess =
-    isProActive || vviCredits > 0 || vviHistory.length > 0 || Boolean(activeHistoryId);
+    !vviProRequired || isProActive || vviCredits > 0 || vviHistory.length > 0 || Boolean(activeHistoryId);
 
   useEffect(() => {
     try {
@@ -247,19 +248,21 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
   const handleGenerate = async (isRegenerate = false) => {
     if (generating) return;
 
-    if (!user || !user.emailVerified) {
-      onNotify('info', 'Board VVI / PYQ chalane ke liye pehle Google Account se Sign In karein.');
-      await onSignIn();
-      return;
-    }
+    if (vviProRequired) {
+      if (!user || !user.emailVerified) {
+        onNotify('info', 'Board VVI / PYQ chalane ke liye pehle Google Account se Sign In karein.');
+        await onSignIn();
+        return;
+      }
 
-    if (vviCredits < 1) {
-      onNotify(
-        'error',
-        `Board VVI / PYQ bina VVI Pro Plan ke nahi chalega. ₹${vvi1Price} (1 Subject) ya ₹${vvi6Price} (5+1 Free) plan lein.`
-      );
-      onOpenPlans('vvi1');
-      return;
+      if (vviCredits < 1) {
+        onNotify(
+          'error',
+          `Board VVI / PYQ bina VVI Pro Plan ke nahi chalega. ₹${vvi1Price} (1 Subject) ya ₹${vvi6Price} (5+1 Free) plan lein.`
+        );
+        onOpenPlans('vvi1');
+        return;
+      }
     }
 
     const safeCount = Math.max(1, Math.min(50, Number(customCountInput) || questionCount || 10));
@@ -331,17 +334,30 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
         );
       }
 
-      const savedHistory = await saveVviHistoryAndConsumeCredit(user.uid, data.paper);
-      setPaper(savedHistory.paper);
-      setActiveHistoryId(savedHistory.id);
-      setShowHistoryPanel(false);
-      setPreviousQuestionHistory((prev) =>
-        [...prev, ...savedHistory.paper.questions.map((q) => q.questionText)].slice(-40)
-      );
-      onNotify(
-        'success',
-        `${savedHistory.board} Class ${savedHistory.classLevel} ${savedHistory.subject} ke ${savedHistory.questionCount} VVI Questions taiyar hain aur History me save ho gaye! (1 Subject Credit use hua)`
-      );
+      if (vviProRequired && user && user.emailVerified) {
+        const savedHistory = await saveVviHistoryAndConsumeCredit(user.uid, data.paper);
+        setPaper(savedHistory.paper);
+        setActiveHistoryId(savedHistory.id);
+        setShowHistoryPanel(false);
+        setPreviousQuestionHistory((prev) =>
+          [...prev, ...savedHistory.paper.questions.map((q) => q.questionText)].slice(-40)
+        );
+        onNotify(
+          'success',
+          `${savedHistory.board} Class ${savedHistory.classLevel} ${savedHistory.subject} ke ${savedHistory.questionCount} VVI Questions taiyar hain aur History me save ho gaye! (1 Subject Credit use hua)`
+        );
+      } else {
+        setPaper(data.paper);
+        setActiveHistoryId(null);
+        setShowHistoryPanel(false);
+        setPreviousQuestionHistory((prev) =>
+          [...prev, ...data.paper!.questions.map((q) => q.questionText)].slice(-40)
+        );
+        onNotify(
+          'success',
+          `${data.paper.board} Class ${data.paper.classLevel} ${data.paper.subject} ke ${data.paper.questions.length} VVI Questions taiyar hain!`
+        );
+      }
     } catch (err) {
       const msg =
         err instanceof Error && err.name === 'AbortError'
@@ -499,7 +515,11 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
             }`}
           >
             {hasVviAccess ? <Crown className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
-            {user ? `${vviCredits} Subject Credit${vviCredits === 1 ? '' : 's'} Left` : 'VVI Pro Plan Required'}
+            {!vviProRequired
+              ? 'Free Access Active'
+              : user
+              ? `${vviCredits} Subject Credit${vviCredits === 1 ? '' : 's'} Left`
+              : 'VVI Pro Plan Required'}
           </span>
 
           {/* Persistent History Toggle Button */}
@@ -525,7 +545,7 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-900/60 disabled:opacity-60 transition-colors"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${generating ? 'animate-spin' : ''}`} />
-                New Set (1 Credit)
+                {vviProRequired ? 'New Set (1 Credit)' : 'New Set'}
               </button>
               <button
                 type="button"
@@ -949,6 +969,11 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
                 2027 Board High-Chance (85%+) Questions Analyze Ho Rahe Hain...
+              </>
+            ) : !vviProRequired ? (
+              <>
+                <Sparkles className="w-4 h-4" />
+                Generate Top {questionCount} VVI Questions
               </>
             ) : !user ? (
               <>

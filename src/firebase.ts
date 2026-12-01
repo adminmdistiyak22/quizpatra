@@ -309,10 +309,18 @@ export async function saveAppConfig(config: AppConfig): Promise<void> {
       supportEmail: (config.supportEmail || '').trim().slice(0, 150),
       announcementText: (config.announcementText || '').trim().slice(0, 240),
       aiPhotoScanEnabled: config.aiPhotoScanEnabled !== false,
+      mcqStudioEnabled: config.mcqStudioEnabled !== false,
       notesStudioEnabled: config.notesStudioEnabled !== false,
+      pdfStudioEnabled: config.pdfStudioEnabled !== false,
+      vviStudioEnabled: config.vviStudioEnabled !== false,
       aiPhotoProOnly: Boolean(config.aiPhotoProOnly),
       aiPhotoFreeDailyLimit: Math.max(1, Math.min(100, Math.round(Number(config.aiPhotoFreeDailyLimit) || 5))),
       notesPdfProOnly: Boolean(config.notesPdfProOnly),
+      pdfStudioProOnly: Boolean(config.pdfStudioProOnly),
+      vviProRequired: config.vviProRequired !== false,
+      footerTagline: (config.footerTagline || '').trim().slice(0, 180) || DEFAULT_APP_CONFIG.footerTagline,
+      maintenanceMode: Boolean(config.maintenanceMode),
+      maintenanceMessage: (config.maintenanceMessage || '').trim().slice(0, 320),
       updatedAt: serverTimestamp(),
     };
     await setDoc(doc(db, 'appConfig', 'public'), sanitized);
