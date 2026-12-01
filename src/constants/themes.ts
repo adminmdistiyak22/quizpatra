@@ -1,4 +1,5 @@
 import {
+  AdminFreeThemeConfig,
   AppConfig,
   PaidPlanId,
   QuizQuestion,
@@ -10,6 +11,45 @@ import {
 } from '../types';
 
 export const ADMIN_EMAIL = 'adminmdistiyak22@gmail.com';
+
+export const DEFAULT_FREE_THEME_16X9: AdminFreeThemeConfig = {
+  mode: 'preset',
+  presetId: 'classic-slate',
+  customBrandTheme: {
+    accentColor: '#4F46E5',
+    bgColor: '#0F172A',
+    isDarkSurface: true,
+  },
+  bgImageUrl: '',
+  bgOverlayOpacity: 50,
+  isDarkSurface: true,
+};
+
+export const DEFAULT_FREE_THEME_9X16: AdminFreeThemeConfig = {
+  mode: 'preset',
+  presetId: 'classic-slate',
+  customBrandTheme: {
+    accentColor: '#4F46E5',
+    bgColor: '#0F172A',
+    isDarkSurface: true,
+  },
+  bgImageUrl: '',
+  bgOverlayOpacity: 50,
+  isDarkSurface: true,
+};
+
+export const DEFAULT_FREE_THEME_PDF: AdminFreeThemeConfig = {
+  mode: 'preset',
+  presetId: 'clean-paper',
+  customBrandTheme: {
+    accentColor: '#3730A3',
+    bgColor: '#EEF2FF',
+    isDarkSurface: false,
+  },
+  bgImageUrl: '',
+  bgOverlayOpacity: 70,
+  isDarkSurface: false,
+};
 
 export const DEFAULT_SHARE_TITLE = 'QuizPatra - Free Mock Test | SSC, Railway & All Exams';
 export const DEFAULT_SHARE_DESCRIPTION =
@@ -75,6 +115,9 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   notesPdfProOnly: false,
   pdfStudioProOnly: false,
   vviProRequired: true,
+  freeTheme16x9: DEFAULT_FREE_THEME_16X9,
+  freeTheme9x16: DEFAULT_FREE_THEME_9X16,
+  freeThemePdf: DEFAULT_FREE_THEME_PDF,
   footerTagline: 'Free MCQ Video, Shorts & Hindi PDF Studio for Educators',
   maintenanceMode: false,
   maintenanceMessage: 'Website maintenance par hai. Kripya kuch samay baad dobara visit karein.',

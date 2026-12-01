@@ -176,7 +176,7 @@ export async function renderNoteSlideToCanvas(
   params: NoteSlideRenderParams
 ): Promise<void> {
   const { settings, appConfig, isProActive, forExport } = params;
-  const theme = resolveVisualTheme(settings, isProActive, !forExport);
+  const theme = resolveVisualTheme(settings, isProActive, !forExport, appConfig);
 
   const [bgImg, chLogoImg, wmLogoImg] = await Promise.all([
     loadImageSafe(theme.bgImageUrl),
@@ -478,7 +478,7 @@ export async function exportNotesVideoBlob(params: {
     throw new Error('Canvas 2D context unavailable');
   }
 
-  const theme = resolveVisualTheme(settings, isProActive, false);
+  const theme = resolveVisualTheme(settings, isProActive, false, appConfig);
   const [bgImg, chLogoImg, wmLogoImg] = await Promise.all([
     loadImageSafe(theme.bgImageUrl),
     isProActive ? loadImageSafe(settings.channelLogoUrl) : Promise.resolve(null),
@@ -715,6 +715,7 @@ export async function generateNotesPdfBlob(params: {
   const vectorDoc = buildNotesVectorDocument({
     note: params.note,
     settings: params.settings,
+    appConfig: params.appConfig,
     isProActive: params.isProActive,
   });
   return generateVectorPDF({

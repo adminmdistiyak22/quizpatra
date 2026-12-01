@@ -1,5 +1,6 @@
-import { THEME_PRESETS } from '../constants/themes';
+import { DEFAULT_FREE_THEME_16X9, DEFAULT_FREE_THEME_9X16, THEME_PRESETS } from '../constants/themes';
 import {
+  AdminFreeThemeConfig,
   AppConfig,
   OptionKey,
   QuizQuestion,
@@ -29,13 +30,86 @@ export interface ResolvedVisualTheme {
   isDarkSurface: boolean;
 }
 
+export function resolveAdminFreeVisualTheme(
+  freeCfg?: AdminFreeThemeConfig,
+  fallbackPresetId = 'classic-slate'
+): ResolvedVisualTheme {
+  if (freeCfg?.mode === 'image' && freeCfg.bgImageUrl) {
+    const isDark = freeCfg.isDarkSurface !== false;
+    const overlay = Math.max(0, Math.min(85, Number(freeCfg.bgOverlayOpacity ?? 50)));
+    const accent =
+      freeCfg.customBrandTheme?.accentColor?.trim() || (isDark ? '#FBBF24' : '#4F46E5');
+    return {
+      bgColor: isDark ? '#0F172A' : '#F8FAFC',
+      bgImageUrl: freeCfg.bgImageUrl,
+      bgOverlayOpacity: overlay,
+      cardBg: isDark ? 'rgba(15, 23, 42, 0.78)' : 'rgba(255, 255, 255, 0.88)',
+      cardBorder: isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(15, 23, 42, 0.16)',
+      textColor: isDark ? '#F8FAFC' : '#0F172A',
+      mutedColor: isDark ? '#CBD5E1' : '#475569',
+      accentColor: accent,
+      optionBg: isDark ? 'rgba(30, 41, 59, 0.78)' : 'rgba(241, 245, 249, 0.92)',
+      optionBorder: isDark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(15, 23, 42, 0.16)',
+      correctBg: isDark ? 'rgba(16, 185, 129, 0.28)' : '#DCFCE7',
+      correctBorder: '#10B981',
+      correctText: isDark ? '#ECFDF5' : '#14532D',
+      isDarkSurface: isDark,
+    };
+  }
+
+  if (freeCfg?.mode === 'custom-brand' && freeCfg.customBrandTheme) {
+    const customSlide = resolveSlideCustomTheme(freeCfg.customBrandTheme);
+    return {
+      ...customSlide,
+      bgOverlayOpacity: 0,
+    };
+  }
+
+  const preset =
+    THEME_PRESETS.find((t) => t.id === freeCfg?.presetId) ||
+    THEME_PRESETS.find((t) => t.id === fallbackPresetId) ||
+    THEME_PRESETS[0];
+
+  return {
+    bgColor: preset.bgColor,
+    bgGradientEnd: preset.bgGradientEnd,
+    bgImageUrl: preset.bgImageUrl,
+    bgOverlayOpacity: preset.bgImageUrl ? 32 : 0,
+    cardBg: preset.cardBg,
+    cardBorder: preset.cardBorder,
+    textColor: preset.textColor,
+    mutedColor: preset.mutedColor,
+    accentColor: preset.accentColor,
+    optionBg: preset.optionBg,
+    optionBorder: preset.optionBorder,
+    correctBg: preset.correctBg,
+    correctBorder: preset.correctBorder,
+    correctText: preset.correctText,
+    isDarkSurface: preset.isDarkSurface,
+  };
+}
+
 export function resolveVisualTheme(
   settings: StudioSettings,
   isProActive: boolean,
-  allowCustomPreview = true
+  allowCustomPreview = true,
+  appConfig?: AppConfig
 ): ResolvedVisualTheme {
   const preset: ThemePreset =
     THEME_PRESETS.find((t) => t.id === settings.themeId) || THEME_PRESETS[0];
+
+  const usingProOverride =
+    Boolean(settings.customBgUrl) ||
+    settings.themeId === 'custom-brand' ||
+    preset.tier === 'pro';
+
+  if (!isProActive && (!allowCustomPreview || !usingProOverride)) {
+    const adminFreeSlot =
+      settings.aspectRatio === '9:16'
+        ? appConfig?.freeTheme9x16 || DEFAULT_FREE_THEME_9X16
+        : appConfig?.freeTheme16x9 || DEFAULT_FREE_THEME_16X9;
+    return resolveAdminFreeVisualTheme(adminFreeSlot);
+  }
 
   const effectivePreset =
     preset.tier === 'pro' && !isProActive && !allowCustomPreview ? THEME_PRESETS[0] : preset;
@@ -265,7 +339,7 @@ export async function renderQuizSlideToCanvas(
   params: QuizSlideRenderParams
 ): Promise<void> {
   const { settings, appConfig, isProActive, forExport } = params;
-  const theme = resolveVisualTheme(settings, isProActive, !forExport);
+  const theme = resolveVisualTheme(settings, isProActive, !forExport, appConfig);
 
   const [bgImg, chLogoImg, wmLogoImg] = await Promise.all([
     loadImageSafe(theme.bgImageUrl),
@@ -855,7 +929,7 @@ export async function exportQuizVideoBlob(params: {
     throw new Error('Canvas 2D context unavailable');
   }
 
-  const theme = resolveVisualTheme(settings, isProActive, false);
+  const theme = resolveVisualTheme(settings, isProActive, false, appConfig);
   const [bgImg, chLogoImg, wmLogoImg] = await Promise.all([
     loadImageSafe(theme.bgImageUrl),
     isProActive ? loadImageSafe(settings.channelLogoUrl) : Promise.resolve(null),
@@ -1163,7 +1237,7 @@ export async function exportCoverThumbnailPng(params: {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas unavailable');
 
-  const theme = resolveVisualTheme(settings, isProActive, false);
+  const theme = resolveVisualTheme(settings, isProActive, false, appConfig);
   const [bgImg, chLogoImg, wmLogoImg] = await Promise.all([
     loadImageSafe(theme.bgImageUrl),
     isProActive ? loadImageSafe(settings.channelLogoUrl) : Promise.resolve(null),
@@ -1413,6 +1487,7 @@ export async function generateQuizPdfBlob(params: {
     mode: params.mode,
     questions: params.questions,
     settings: params.settings,
+    appConfig: params.appConfig,
     isProActive: params.isProActive,
   });
   return generateVectorPDF({

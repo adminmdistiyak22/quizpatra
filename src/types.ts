@@ -33,6 +33,15 @@ export interface CustomBrandTheme {
   isDarkSurface: boolean;
 }
 
+export interface AdminFreeThemeConfig {
+  mode: 'preset' | 'custom-brand' | 'image';
+  presetId: string;
+  customBrandTheme?: CustomBrandTheme;
+  bgImageUrl?: string;
+  bgOverlayOpacity?: number;
+  isDarkSurface?: boolean;
+}
+
 export interface StudioSettings {
   quizTitle: string;
   subjectTag: string;
@@ -109,6 +118,9 @@ export interface AppConfig {
   notesPdfProOnly?: boolean;
   pdfStudioProOnly?: boolean;
   vviProRequired?: boolean;
+  freeTheme16x9?: AdminFreeThemeConfig;
+  freeTheme9x16?: AdminFreeThemeConfig;
+  freeThemePdf?: AdminFreeThemeConfig;
   footerTagline?: string;
   maintenanceMode?: boolean;
   maintenanceMessage?: string;

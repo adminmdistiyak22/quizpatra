@@ -44,8 +44,8 @@ export const VectorNoteSlidePreview: React.FC<VectorNoteSlidePreviewProps> = ({
   }, [isPortrait]);
 
   const theme = useMemo(
-    () => resolveVisualTheme(settings, isProActive, true),
-    [settings, isProActive]
+    () => resolveVisualTheme(settings, isProActive, true, appConfig),
+    [settings, isProActive, appConfig]
   );
 
   const zoomScale = Math.max(0.2, Math.min(1.2, containerW / baseW));

@@ -156,7 +156,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
   const isPortrait = settings.aspectRatio === '9:16';
 
   const usingProThemeOrCustomBg = (() => {
-    if (settings.customBgUrl) return true;
+    if (settings.customBgUrl || settings.themeId === 'custom-brand') return true;
     const preset = THEME_PRESETS.find((t) => t.id === settings.themeId);
     return preset?.tier === 'pro';
   })();
@@ -228,7 +228,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
         globalTransition: settings.slideTransition,
       };
 
-      const theme = resolveVisualTheme(settings, isProActive, true);
+      const theme = resolveVisualTheme(settings, isProActive, true, appConfig);
       Promise.all([
         loadImageSafe(theme.bgImageUrl),
         loadImageSafe(settings.channelLogoUrl),
@@ -445,7 +445,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
 
     const w = isPortrait ? 720 : 1280;
     const h = isPortrait ? 1280 : 720;
-    const theme = resolveVisualTheme(settings, isProActive, true);
+    const theme = resolveVisualTheme(settings, isProActive, true, appConfig);
 
     Promise.all([
       loadImageSafe(theme.bgImageUrl),

@@ -15,6 +15,7 @@ import {
   LayoutGrid,
   LifeBuoy,
   Lock,
+  Palette,
   Pencil,
   RefreshCw,
   Save,
@@ -27,11 +28,15 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  DEFAULT_FREE_THEME_16X9,
+  DEFAULT_FREE_THEME_9X16,
+  DEFAULT_FREE_THEME_PDF,
   DEFAULT_SHARE_DESCRIPTION,
   DEFAULT_SHARE_TITLE,
   getPlanPrice,
   isVviPlanId,
   PLAN_META,
+  THEME_PRESETS,
   VVI_PLAN_CREDITS,
 } from '../constants/themes';
 import {
@@ -63,6 +68,7 @@ import {
 } from '../firebase';
 import { useExpiryClock } from '../hooks/useExpiryClock';
 import {
+  AdminFreeThemeConfig,
   AppConfig,
   DailyStats,
   DynamicPage,
@@ -73,6 +79,7 @@ import {
   UserProfile,
 } from '../types';
 import { compressImageDataUrl } from '../utils/canvasRenderer';
+import { resolveA4Palette, resolveSlideCustomTheme } from '../utils/themePalette';
 import { CropModalMode, ImageCropAdjustModal } from './ImageCropAdjustModal';
 
 interface AdminDashboardProps {
@@ -88,6 +95,7 @@ type AdminTab =
   | 'payments'
   | 'branding'
   | 'studios'
+  | 'freeThemes'
   | 'pricing'
   | 'watermark'
   | 'pages'
@@ -99,6 +107,7 @@ const SECTION_ORDER: AdminTab[] = [
   'payments',
   'branding',
   'studios',
+  'freeThemes',
   'pricing',
   'watermark',
   'pages',
@@ -130,6 +139,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     payments: null,
     branding: null,
     studios: null,
+    freeThemes: null,
     pricing: null,
     watermark: null,
     pages: null,
@@ -147,6 +157,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const siteLogoInputRef = useRef<HTMLInputElement | null>(null);
   const qrInputRef = useRef<HTMLInputElement | null>(null);
   const wmLogoInputRef = useRef<HTMLInputElement | null>(null);
+  const freeTheme16x9Ref = useRef<HTMLInputElement | null>(null);
+  const freeTheme9x16Ref = useRef<HTMLInputElement | null>(null);
+  const freeThemePdfRef = useRef<HTMLInputElement | null>(null);
   const rawUploadsRef = useRef<{ logo?: string }>({});
   const [cropModal, setCropModal] = useState<{
     mode: CropModalMode;
@@ -497,6 +510,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     e.target.value = '';
   };
 
+  type FreeThemeSlotKey = 'freeTheme16x9' | 'freeTheme9x16' | 'freeThemePdf';
+
+  const getFreeThemeSlot = (slotKey: FreeThemeSlotKey): AdminFreeThemeConfig => {
+    const fallback =
+      slotKey === 'freeTheme16x9'
+        ? DEFAULT_FREE_THEME_16X9
+        : slotKey === 'freeTheme9x16'
+        ? DEFAULT_FREE_THEME_9X16
+        : DEFAULT_FREE_THEME_PDF;
+    return draftConfig[slotKey] || fallback;
+  };
+
+  const updateFreeThemeSlot = (
+    slotKey: FreeThemeSlotKey,
+    updater: (prev: AdminFreeThemeConfig) => AdminFreeThemeConfig
+  ) => {
+    setDraftConfig((c) => {
+      const fallback =
+        slotKey === 'freeTheme16x9'
+          ? DEFAULT_FREE_THEME_16X9
+          : slotKey === 'freeTheme9x16'
+          ? DEFAULT_FREE_THEME_9X16
+          : DEFAULT_FREE_THEME_PDF;
+      const prev = c[slotKey] || fallback;
+      return {
+        ...c,
+        [slotKey]: updater(prev),
+      };
+    });
+  };
+
+  const handleFreeThemeImageUpload = async (
+    slotKey: FreeThemeSlotKey,
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageDataUrl(file, 960, 90000);
+      updateFreeThemeSlot(slotKey, (prev) => ({
+        ...prev,
+        mode: 'image',
+        bgImageUrl: dataUrl,
+      }));
+      onNotify('info', 'Free Theme background image ready — Save dabakar live karein.');
+    } catch {
+      onNotify('error', 'Theme background image upload failed.');
+    }
+  };
+
   const resetPageForm = () => {
     setEditingPageId(null);
     setPageTitle('');
@@ -614,6 +678,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       label: 'Studios & Limits',
       heading: 'Studios, AI Scan & Pro Feature Controls',
       icon: <Layers className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'freeThemes',
+      label: 'Free Themes',
+      heading: 'Free Plan Themes (16:9, 9:16 & PDF)',
+      icon: <Palette className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'pricing',
@@ -1717,7 +1787,462 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </form>
           </section>
 
-          {/* SECTION 6: PRO PLAN PRICING & UPI SCANNER */}
+          {/* SECTION 6: FREE PLAN THEMES (16:9 VIDEO, 9:16 VIDEO, PDF) */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.freeThemes = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <form
+              onSubmit={handleSaveConfig}
+              className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5"
+            >
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Palette className="w-4 h-4 text-rose-400" />
+                  Free Plan Themes Control (3 Options: 16:9 Video, 9:16 Video &amp; PDF)
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Yahan jo theme, custom color ya image aap set karenge, Free Plan users ka Video aur PDF usi par banega.
+                  PDF wala theme MCQ / Quiz PDF, Theory &amp; Notes PDF aur PDF Studio teeno par apply hoga.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                {(
+                  [
+                    {
+                      slotKey: 'freeTheme16x9' as FreeThemeSlotKey,
+                      title: '1. 16:9 Video Theme (YouTube)',
+                      desc: 'MCQ / Quiz aur Theory & Notes ke 16:9 Free videos me chalega.',
+                      isPdf: false,
+                      aspectBadge: '16:9 Landscape',
+                      inputRef: freeTheme16x9Ref,
+                    },
+                    {
+                      slotKey: 'freeTheme9x16' as FreeThemeSlotKey,
+                      title: '2. 9:16 Video Theme (Shorts / Reels)',
+                      desc: 'MCQ / Quiz aur Theory & Notes ke 9:16 Free Shorts/Reels me chalega.',
+                      isPdf: false,
+                      aspectBadge: '9:16 Vertical',
+                      inputRef: freeTheme9x16Ref,
+                    },
+                    {
+                      slotKey: 'freeThemePdf' as FreeThemeSlotKey,
+                      title: '3. PDF Theme (MCQ, Notes & PDF Studio)',
+                      desc: 'PDF Studio, MCQ / Quiz PDF aur Theory & Notes PDF teeno par chalega.',
+                      isPdf: true,
+                      aspectBadge: 'A4 Vector PDF',
+                      inputRef: freeThemePdfRef,
+                    },
+                  ] as const
+                ).map((item) => {
+                  const slot = getFreeThemeSlot(item.slotKey);
+                  const mode = slot.mode || 'preset';
+                  const selectedPreset =
+                    THEME_PRESETS.find((t) => t.id === slot.presetId) || THEME_PRESETS[0];
+                  const customBrand = slot.customBrandTheme || {
+                    accentColor: '#7C3AED',
+                    bgColor: item.isPdf ? '#F5F3FF' : '#0F172A',
+                    isDarkSurface: !item.isPdf,
+                  };
+                  const overlayOpacity = Math.max(
+                    15,
+                    Math.min(90, Number(slot.bgOverlayOpacity ?? (item.isPdf ? 70 : 52)))
+                  );
+
+                  // Mini Live Preview Styling
+                  const slidePreview = resolveSlideCustomTheme(customBrand);
+                  const pdfPalette = resolveA4Palette(
+                    mode === 'custom-brand' ? 'custom-brand' : selectedPreset.id,
+                    customBrand
+                  );
+
+                  const previewBgStyle: React.CSSProperties = item.isPdf
+                    ? {
+                        backgroundColor: '#FFFFFF',
+                        color: '#0F172A',
+                      }
+                    : mode === 'custom-brand'
+                    ? {
+                        background: `linear-gradient(135deg, ${slidePreview.bgColor}, ${slidePreview.bgGradientEnd})`,
+                        color: slidePreview.textColor,
+                      }
+                    : mode === 'image'
+                    ? {
+                        backgroundColor: slot.isDarkSurface !== false ? '#0F172A' : '#F8FAFC',
+                        color: slot.isDarkSurface !== false ? '#F8FAFC' : '#0F172A',
+                      }
+                    : {
+                        background: `linear-gradient(135deg, ${selectedPreset.bgColor}, ${selectedPreset.bgGradientEnd})`,
+                        color: selectedPreset.textColor,
+                      };
+
+                  const previewAccent = item.isPdf
+                    ? pdfPalette.accent
+                    : mode === 'custom-brand'
+                    ? slidePreview.accentColor
+                    : selectedPreset.accentColor;
+
+                  return (
+                    <div
+                      key={item.slotKey}
+                      className="rounded-2xl bg-[#0B1220] border border-slate-800 p-4 flex flex-col justify-between gap-3.5"
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <h4 className="text-sm font-bold text-white">{item.title}</h4>
+                            <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                              {item.desc}
+                            </p>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-800 border border-slate-700 text-slate-300 shrink-0">
+                            {item.aspectBadge}
+                          </span>
+                        </div>
+
+                        {/* Live Compact Preview */}
+                        <div className="rounded-xl border border-slate-700/80 bg-[#070B14] p-2.5 flex items-center justify-center">
+                          <div
+                            className={`relative rounded-lg overflow-hidden shadow-md border border-white/10 flex flex-col justify-between p-2.5 ${
+                              item.slotKey === 'freeTheme16x9'
+                                ? 'w-full aspect-video max-h-[128px]'
+                                : item.slotKey === 'freeTheme9x16'
+                                ? 'w-[86px] aspect-[9/16]'
+                                : 'w-[106px] aspect-[210/297]'
+                            }`}
+                            style={previewBgStyle}
+                          >
+                            {mode === 'image' && slot.bgImageUrl && (
+                              <>
+                                <img
+                                  src={slot.bgImageUrl}
+                                  alt=""
+                                  className="pointer-events-none absolute inset-0 w-full h-full object-cover"
+                                />
+                                <div
+                                  className="pointer-events-none absolute inset-0"
+                                  style={{
+                                    backgroundColor: item.isPdf
+                                      ? '#FFFFFF'
+                                      : slot.isDarkSurface !== false
+                                      ? '#000000'
+                                      : '#FFFFFF',
+                                    opacity: overlayOpacity / 100,
+                                  }}
+                                />
+                              </>
+                            )}
+                            <div className="relative z-10 flex items-center justify-between gap-1">
+                              <span
+                                className="px-1.5 py-0.5 rounded text-[8px] font-bold text-white truncate"
+                                style={{ backgroundColor: previewAccent }}
+                              >
+                                {item.isPdf ? 'FREE PDF' : 'FREE'}
+                              </span>
+                              <span
+                                className="h-1.5 w-8 rounded-full opacity-70"
+                                style={{ backgroundColor: previewAccent }}
+                              />
+                            </div>
+                            <div className="relative z-10 space-y-1 my-auto">
+                              <div className="text-[9px] font-bold leading-tight truncate">
+                                Sample Question / Notes
+                              </div>
+                              <div
+                                className="h-2 w-full rounded opacity-25"
+                                style={{ backgroundColor: previewAccent }}
+                              />
+                              <div
+                                className="h-2 w-3/4 rounded opacity-20"
+                                style={{ backgroundColor: previewAccent }}
+                              />
+                            </div>
+                            <div className="relative z-10 text-[8px] opacity-70 truncate">
+                              {mode === 'preset'
+                                ? selectedPreset.name
+                                : mode === 'custom-brand'
+                                ? 'Custom Color'
+                                : slot.bgImageUrl
+                                ? 'Custom Image'
+                                : 'No Image'}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* 3 Mode Selector */}
+                        <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#131C2E] border border-slate-800 text-[11px] font-semibold">
+                          {(
+                            [
+                              { id: 'preset', label: 'Preset' },
+                              { id: 'custom-brand', label: 'Custom Color' },
+                              { id: 'image', label: 'Image' },
+                            ] as const
+                          ).map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() =>
+                                updateFreeThemeSlot(item.slotKey, (prev) => ({
+                                  ...prev,
+                                  mode: m.id,
+                                }))
+                              }
+                              className={`py-1.5 rounded-lg transition-colors ${
+                                mode === m.id
+                                  ? 'bg-[#E11D48] text-white shadow-sm'
+                                  : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {m.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* Mode Controls */}
+                        {mode === 'preset' && (
+                          <div className="grid grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
+                            {THEME_PRESETS.map((preset) => {
+                              const active = slot.presetId === preset.id;
+                              return (
+                                <button
+                                  key={preset.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updateFreeThemeSlot(item.slotKey, (prev) => ({
+                                      ...prev,
+                                      mode: 'preset',
+                                      presetId: preset.id,
+                                    }))
+                                  }
+                                  className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-left text-[11px] transition-colors ${
+                                    active
+                                      ? 'border-rose-500 bg-rose-500/15 text-white font-semibold'
+                                      : 'border-slate-800 bg-[#131C2E] text-slate-300 hover:border-slate-600'
+                                  }`}
+                                >
+                                  <span
+                                    className="w-4 h-4 rounded-full border border-white/25 shrink-0"
+                                    style={{
+                                      background: `linear-gradient(135deg, ${preset.bgColor}, ${preset.accentColor})`,
+                                    }}
+                                  />
+                                  <span className="truncate">{preset.name}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {mode === 'custom-brand' && (
+                          <div className="space-y-3 p-3 rounded-xl bg-[#131C2E] border border-slate-800 text-xs">
+                            <div className="grid grid-cols-2 gap-2.5">
+                              <div>
+                                <label className="block text-[11px] text-slate-300 mb-1">
+                                  Accent Color
+                                </label>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="color"
+                                    value={customBrand.accentColor}
+                                    onChange={(e) =>
+                                      updateFreeThemeSlot(item.slotKey, (prev) => ({
+                                        ...prev,
+                                        mode: 'custom-brand',
+                                        customBrandTheme: {
+                                          ...(prev.customBrandTheme || customBrand),
+                                          accentColor: e.target.value.toUpperCase(),
+                                        },
+                                      }))
+                                    }
+                                    className="w-8 h-8 rounded cursor-pointer bg-transparent border-0"
+                                  />
+                                  <span className="font-mono text-[11px] text-slate-300">
+                                    {customBrand.accentColor}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div>
+                                <label className="block text-[11px] text-slate-300 mb-1">
+                                  {item.isPdf ? 'Tint / Soft Color' : 'Background Color'}
+                                </label>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    type="color"
+                                    value={customBrand.bgColor}
+                                    onChange={(e) =>
+                                      updateFreeThemeSlot(item.slotKey, (prev) => ({
+                                        ...prev,
+                                        mode: 'custom-brand',
+                                        customBrandTheme: {
+                                          ...(prev.customBrandTheme || customBrand),
+                                          bgColor: e.target.value.toUpperCase(),
+                                        },
+                                      }))
+                                    }
+                                    className="w-8 h-8 rounded cursor-pointer bg-transparent border-0"
+                                  />
+                                  <span className="font-mono text-[11px] text-slate-300">
+                                    {customBrand.bgColor}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+
+                            {!item.isPdf && (
+                              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
+                                <span className="text-[11px] text-slate-300">Slide Text Style:</span>
+                                <div className="flex gap-1.5">
+                                  {[
+                                    { label: 'Dark BG', isDark: true, bg: '#0F172A' },
+                                    { label: 'Light BG', isDark: false, bg: '#F8FAFC' },
+                                  ].map((surf) => (
+                                    <button
+                                      key={surf.label}
+                                      type="button"
+                                      onClick={() =>
+                                        updateFreeThemeSlot(item.slotKey, (prev) => ({
+                                          ...prev,
+                                          mode: 'custom-brand',
+                                          customBrandTheme: {
+                                            ...(prev.customBrandTheme || customBrand),
+                                            isDarkSurface: surf.isDark,
+                                            bgColor: surf.bg,
+                                          },
+                                        }))
+                                      }
+                                      className={`px-2.5 py-1 rounded-md text-[10px] font-semibold border ${
+                                        Boolean(customBrand.isDarkSurface) === surf.isDark
+                                          ? 'bg-indigo-600 border-indigo-500 text-white'
+                                          : 'border-slate-700 text-slate-300'
+                                      }`}
+                                    >
+                                      {surf.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {mode === 'image' && (
+                          <div className="space-y-3 p-3 rounded-xl bg-[#131C2E] border border-slate-800 text-xs">
+                            <input
+                              ref={item.inputRef}
+                              type="file"
+                              accept="image/*"
+                              onChange={(e) => void handleFreeThemeImageUpload(item.slotKey, e)}
+                              className="hidden"
+                            />
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => item.inputRef.current?.click()}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0B1220] border border-slate-700 hover:border-rose-500 rounded-lg text-slate-200"
+                              >
+                                <Upload className="w-3.5 h-3.5" />
+                                {slot.bgImageUrl ? 'Change Image' : 'Upload Image'}
+                              </button>
+                              {slot.bgImageUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateFreeThemeSlot(item.slotKey, (prev) => ({
+                                      ...prev,
+                                      bgImageUrl: '',
+                                    }))
+                                  }
+                                  className="text-[11px] text-rose-400 hover:underline"
+                                >
+                                  Remove Image
+                                </button>
+                              )}
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] text-slate-300 mb-1">
+                                {item.isPdf
+                                  ? `White Readability Veil: ${overlayOpacity}%`
+                                  : `Overlay Opacity: ${overlayOpacity}%`}
+                              </label>
+                              <input
+                                type="range"
+                                min={15}
+                                max={90}
+                                value={overlayOpacity}
+                                onChange={(e) =>
+                                  updateFreeThemeSlot(item.slotKey, (prev) => ({
+                                    ...prev,
+                                    mode: 'image',
+                                    bgOverlayOpacity: Number(e.target.value),
+                                  }))
+                                }
+                                className="w-full accent-rose-600"
+                              />
+                            </div>
+
+                            {!item.isPdf && (
+                              <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800">
+                                <span className="text-[11px] text-slate-300">Text &amp; Card Mode:</span>
+                                <div className="flex gap-1.5">
+                                  {[
+                                    { label: 'Dark Overlay', isDark: true },
+                                    { label: 'Light Overlay', isDark: false },
+                                  ].map((surf) => (
+                                    <button
+                                      key={surf.label}
+                                      type="button"
+                                      onClick={() =>
+                                        updateFreeThemeSlot(item.slotKey, (prev) => ({
+                                          ...prev,
+                                          mode: 'image',
+                                          isDarkSurface: surf.isDark,
+                                        }))
+                                      }
+                                      className={`px-2.5 py-1 rounded-md text-[10px] font-semibold border ${
+                                        (slot.isDarkSurface !== false) === surf.isDark
+                                          ? 'bg-indigo-600 border-indigo-500 text-white'
+                                          : 'border-slate-700 text-slate-300'
+                                      }`}
+                                    >
+                                      {surf.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+
+                            <p className="text-[10px] text-slate-400">
+                              {item.isPdf
+                                ? 'Accent Color Preset ke according rahega aur image par clean white readability veil lagega.'
+                                : 'Image automatic compress hokar sabhi Free users ke Video preview/export par apply hogi.'}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="pt-3 flex justify-end border-t border-slate-800">
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingConfig ? 'Saving...' : 'Save Free Plan Themes'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* SECTION 7: PRO PLAN PRICING & UPI SCANNER */}
           <section
             ref={(el) => {
               sectionRefs.current.pricing = el;

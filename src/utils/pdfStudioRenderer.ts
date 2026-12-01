@@ -7,6 +7,7 @@ import {
   drawRoundedRect,
   loadImageSafe,
 } from './canvasRenderer';
+import { resolveAdminFreePdfConfig } from './themePalette';
 import { generateVectorPDF } from './vectorPdfClient';
 
 export { generateVectorPDF };
@@ -1115,5 +1116,20 @@ export async function generatePdfStudioBlob(params: {
   appConfig: AppConfig;
   isProActive: boolean;
 }): Promise<Blob> {
+  if (!params.isProActive) {
+    const freePdf = resolveAdminFreePdfConfig(params.appConfig);
+    return generateVectorPDF({
+      ...params,
+      doc: {
+        ...params.doc,
+        colorTheme: freePdf.colorTheme,
+        themePresetId: freePdf.themePresetId,
+        customBrandTheme: freePdf.customBrandTheme,
+        customPalette: freePdf.palette,
+        customBgImageUrl: freePdf.customBgImageUrl,
+        customBgOverlayOpacity: freePdf.customBgOverlayOpacity,
+      },
+    });
+  }
   return generateVectorPDF(params);
 }

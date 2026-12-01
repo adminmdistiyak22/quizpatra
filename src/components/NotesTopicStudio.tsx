@@ -23,6 +23,7 @@ import {
   Plus,
   RotateCcw,
   Share2,
+  ShieldAlert,
   Sparkles,
   Square,
   Trash2,
@@ -122,6 +123,7 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
   const [exportedVideoUrl, setExportedVideoUrl] = useState<string | null>(null);
   const [exportedVideoExt, setExportedVideoExt] = useState('webm');
   const exportAbortRef = useRef<AbortController | null>(null);
+  const [proGateAction, setProGateAction] = useState<(() => void) | null>(null);
 
   // Fullscreen Live Teaching Board
   const [liveBoardOpen, setLiveBoardOpen] = useState(false);
@@ -179,6 +181,7 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
 
   const usingProTheme = useMemo(() => {
     if (notesSettings.customBgUrl) return true;
+    if (notesSettings.themeId === 'custom-brand') return true;
     const preset = THEME_PRESETS.find((t) => t.id === notesSettings.themeId);
     return preset?.tier === 'pro';
   }, [notesSettings.customBgUrl, notesSettings.themeId]);
@@ -412,7 +415,7 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
     onNotify('info', 'Theory & Notes ka sabhi content ek baar me clear ho gaya.');
   };
 
-  const handleDownloadNotesPdf = async () => {
+  const handleDownloadNotesPdf = async (overrideFreeTheme = false) => {
     if (!hasNoteBody) {
       onNotify('info', 'Pehle Theory & Notes content add karein ya Sample Topic load karein.');
       return;
@@ -422,16 +425,21 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
       onOpenPlans();
       return;
     }
-    if (!isProActive && usingProTheme) {
-      onNotify('info', 'Aapne Pro Theme chuna hai — Free export ke liye Basic Theme chunein ya Pro Plan lein.');
-      onOpenPlans();
+    if (!isProActive && usingProTheme && !overrideFreeTheme) {
+      setProGateAction(() => () => {
+        void handleDownloadNotesPdf(true);
+      });
       return;
     }
+    const effectiveSettings = overrideFreeTheme
+      ? { ...notesSettings, themeId: 'classic-slate', customBgUrl: '' }
+      : notesSettings;
+
     setExportingPdf(true);
     try {
       const blob = await generateNotesPdfBlob({
         note,
-        settings: notesSettings,
+        settings: effectiveSettings,
         appConfig,
         isProActive,
       });
@@ -451,16 +459,21 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
     }
   };
 
-  const handleExportNotesVideo = async () => {
+  const handleExportNotesVideo = async (overrideFreeTheme = false) => {
     if (slides.length === 0) {
       onNotify('info', 'Pehle notes sections add karein.');
       return;
     }
-    if (!isProActive && usingProTheme) {
-      onNotify('info', 'Pro Theme video export karne ke liye Pro Plan lein ya Basic Theme select karein.');
-      onOpenPlans();
+    if (!isProActive && usingProTheme && !overrideFreeTheme) {
+      setProGateAction(() => () => {
+        void handleExportNotesVideo(true);
+      });
       return;
     }
+    const effectiveSettings = overrideFreeTheme
+      ? { ...notesSettings, themeId: 'classic-slate', customBgUrl: '' }
+      : notesSettings;
+
     if (exportedVideoUrl) {
       URL.revokeObjectURL(exportedVideoUrl);
       setExportedVideoUrl(null);
@@ -478,7 +491,7 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
       const { blob, extension } = await exportNotesVideoBlob({
         note,
         slides,
-        settings: notesSettings,
+        settings: effectiveSettings,
         appConfig,
         isProActive,
         onProgress: setVideoProgress,
@@ -1645,7 +1658,7 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
             <button
               type="button"
               disabled={exportingPdf}
-              onClick={handleDownloadNotesPdf}
+              onClick={() => void handleDownloadNotesPdf(false)}
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl transition-colors"
             >
               <FileDown className="w-4 h-4" />
@@ -1659,7 +1672,7 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
             <button
               type="button"
               disabled={exportingVideo || slides.length === 0}
-              onClick={handleExportNotesVideo}
+              onClick={() => void handleExportNotesVideo(false)}
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl transition-colors"
             >
               <Video className="w-4 h-4" />
@@ -2075,6 +2088,62 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
             >
               Next Slide
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* Pro Theme Gate Modal */}
+      {proGateAction && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="max-w-md w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-lg bg-amber-100 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 shrink-0">
+                <ShieldAlert className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Pro Background / Theme Selected
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Custom Background Page upload aur Pro Themes ke saath export karne ke liye Paid Plan
+                  (sirf ₹{appConfig.plan1DayPrice} se shuru) zaroori hai. Ya aap Free theme par
+                  export kar sakte hain.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = proGateAction;
+                  setNotesSettings((s) => ({ ...s, themeId: 'classic-slate', customBgUrl: '' }));
+                  setProGateAction(null);
+                  setTimeout(() => fn(), 40);
+                }}
+                className="px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-lg"
+              >
+                Free Theme me Export Karein
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setProGateAction(null);
+                  onOpenPlans();
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg"
+              >
+                <Crown className="w-3.5 h-3.5" />
+                Upgrade Plans (₹{appConfig.plan1DayPrice})
+              </button>
+              <button
+                type="button"
+                onClick={() => setProGateAction(null)}
+                className="px-3 py-2 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+              >
+                Cancel
+              </button>
+            </div>
           </div>
         </div>
       )}

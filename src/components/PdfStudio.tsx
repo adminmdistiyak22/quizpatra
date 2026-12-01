@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { User } from 'firebase/auth';
 import {
   ArrowDown,
@@ -25,6 +25,7 @@ import {
   Plus,
   RotateCcw,
   Share2,
+  ShieldAlert,
   Sparkles,
   Trash2,
   Upload,
@@ -33,6 +34,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { THEME_PRESETS } from '../constants/themes';
 import { AppConfig, StudioSettings } from '../types';
 import { parseBulkQuestions } from '../utils/bulkParser';
 import { compressImageDataUrl } from '../utils/canvasRenderer';
@@ -44,7 +46,11 @@ import {
   createDefaultPdfDocument,
   generatePdfStudioBlob,
 } from '../utils/pdfStudioRenderer';
-import { getPresetDisplayName, resolveA4Palette } from '../utils/themePalette';
+import {
+  getPresetDisplayName,
+  resolveA4Palette,
+  resolveAdminFreePdfConfig,
+} from '../utils/themePalette';
 import { BrandThemeSelector } from './BrandThemeSelector';
 import { VectorA4Preview } from './VectorA4Preview';
 import {
@@ -522,6 +528,14 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const [totalPages, setTotalPages] = useState(1);
   const [activePageIndex, setActivePageIndex] = useState(0);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [proGateAction, setProGateAction] = useState<(() => void) | null>(null);
+
+  const usingProPdfTheme = useMemo(() => {
+    if (doc.customBgImageUrl) return true;
+    if (doc.themePresetId === 'custom-brand') return true;
+    const preset = THEME_PRESETS.find((t) => t.id === doc.themePresetId);
+    return preset?.tier === 'pro';
+  }, [doc.customBgImageUrl, doc.themePresetId]);
 
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -962,23 +976,24 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     }
   };
 
-  const handleDownloadPdf = async () => {
-    if (pdfStudioProOnly && !isProActive) {
-      onNotify(
-        'info',
-        'High-Quality Vector A4 PDF Download sirf Pro Plan users ke liye hai. Go Pro dabakar plan active karein.'
-      );
-      onOpenPlans();
-      return;
-    }
+  const executeDownloadPdf = async (forceFreeTheme = false) => {
     if (doc.blocks.length === 0) {
       onNotify('info', 'PDF banane ke liye kam se kam 1 block add karein.');
       return;
     }
+    const effectiveDoc: PdfDocumentData = forceFreeTheme
+      ? {
+          ...doc,
+          themePresetId: 'clean-paper',
+          colorTheme: 'indigo',
+          customBgImageUrl: '',
+        }
+      : doc;
+
     setExportingPdf(true);
     try {
       const blob = await generatePdfStudioBlob({
-        doc,
+        doc: effectiveDoc,
         appConfig,
         isProActive,
       });
@@ -986,7 +1001,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       const a = document.createElement('a');
       a.href = url;
       const slug =
-        (doc.docTitle || 'study-pdf')
+        (effectiveDoc.docTitle || 'study-pdf')
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '') || 'study-pdf';
@@ -1000,6 +1015,28 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     } finally {
       setExportingPdf(false);
     }
+  };
+
+  const handleDownloadPdf = async () => {
+    if (pdfStudioProOnly && !isProActive) {
+      onNotify(
+        'info',
+        'High-Quality Vector A4 PDF Download sirf Pro Plan users ke liye hai. Go Pro dabakar plan active karein.'
+      );
+      onOpenPlans();
+      return;
+    }
+    if (doc.blocks.length === 0) {
+      onNotify('info', 'PDF banane ke liye kam se kam 1 block add karein.');
+      return;
+    }
+    if (!isProActive && usingProPdfTheme) {
+      setProGateAction(() => () => {
+        void executeDownloadPdf(true);
+      });
+      return;
+    }
+    await executeDownloadPdf(false);
   };
 
   const usedScansToday = getUsedFreeAiScansToday(user?.uid);
@@ -2381,11 +2418,19 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
               </>
             ) : (
               (() => {
-                const resolvedPdfPal = resolveA4Palette(
-                  doc.themePresetId,
-                  doc.customBrandTheme,
-                  doc.colorTheme
-                );
+                const freePdfCfg =
+                  !isProActive && !usingProPdfTheme
+                    ? resolveAdminFreePdfConfig(appConfig)
+                    : null;
+                const resolvedPdfPal = freePdfCfg
+                  ? freePdfCfg.palette
+                  : resolveA4Palette(doc.themePresetId, doc.customBrandTheme, doc.colorTheme);
+                const previewBgImageUrl = freePdfCfg
+                  ? freePdfCfg.customBgImageUrl
+                  : doc.customBgImageUrl;
+                const previewBgVeilPct = freePdfCfg
+                  ? freePdfCfg.customBgOverlayOpacity
+                  : Math.max(15, Math.min(90, Number(doc.customBgOverlayOpacity ?? 70)));
                 const themeHex = resolvedPdfPal.accent;
                 const themeSoftBg = resolvedPdfPal.accentSoft;
 
@@ -2399,10 +2444,23 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
                 ].filter(Boolean);
 
                 return (
-                  <div className="w-full max-w-[560px] mx-auto rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 shadow-lg bg-white text-slate-900">
-                    <div className="h-2 w-full" style={{ backgroundColor: themeHex }} />
+                  <div className="relative w-full max-w-[560px] mx-auto rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 shadow-lg bg-white text-slate-900">
+                    {previewBgImageUrl && (
+                      <>
+                        <img
+                          src={previewBgImageUrl}
+                          alt=""
+                          className="pointer-events-none absolute inset-0 w-full h-full object-cover"
+                        />
+                        <div
+                          className="pointer-events-none absolute inset-0 bg-white"
+                          style={{ opacity: previewBgVeilPct / 100 }}
+                        />
+                      </>
+                    )}
+                    <div className="relative z-10 h-2 w-full" style={{ backgroundColor: themeHex }} />
 
-                    <div className="p-4 sm:p-5 space-y-4 max-h-[760px] overflow-y-auto">
+                    <div className="relative z-10 p-4 sm:p-5 space-y-4 max-h-[760px] overflow-y-auto">
                       {/* Paper Header — Click to Edit directly inside Preview */}
                       <div
                         className="rounded-xl border transition-colors p-3"
@@ -3066,6 +3124,67 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Pro Theme Gate Modal */}
+      {proGateAction && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="max-w-md w-full bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-lg bg-amber-100 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 shrink-0">
+                <ShieldAlert className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                  Pro Background / Theme Selected
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Custom Brand Color aur Pro Themes ke saath PDF download karne ke liye Paid Plan
+                  (sirf ₹{appConfig.plan1DayPrice} se shuru) zaroori hai. Ya aap Free theme par
+                  download kar sakte hain.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = proGateAction;
+                  setDoc((p) => ({
+                    ...p,
+                    themePresetId: 'clean-paper',
+                    colorTheme: 'indigo',
+                    customBgImageUrl: '',
+                  }));
+                  setProGateAction(null);
+                  setTimeout(() => fn(), 40);
+                }}
+                className="px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-700 text-slate-800 dark:text-slate-100 rounded-lg"
+              >
+                Free Theme me Download Karein
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setProGateAction(null);
+                  onOpenPlans();
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg"
+              >
+                <Crown className="w-3.5 h-3.5" />
+                Upgrade Plans (₹{appConfig.plan1DayPrice})
+              </button>
+              <button
+                type="button"
+                onClick={() => setProGateAction(null)}
+                className="px-3 py-2 text-xs text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,5 +1,5 @@
-import { THEME_PRESETS } from '../constants/themes';
-import { CustomBrandTheme } from '../types';
+import { DEFAULT_FREE_THEME_PDF, THEME_PRESETS } from '../constants/themes';
+import { AdminFreeThemeConfig, AppConfig, CustomBrandTheme } from '../types';
 import type { PdfColorTheme } from './pdfStudioRenderer';
 
 export interface A4ThemePalette {
@@ -209,6 +209,69 @@ export function resolveA4Palette(
     default:
       return PRESET_TO_A4_PALETTE['clean-paper'];
   }
+}
+
+export function mapPresetIdToVectorColor(themeId?: string): PdfColorTheme {
+  const id = (themeId || '').toLowerCase();
+  if (id.includes('emerald') || id.includes('green') || id.includes('chalkboard') || id.includes('notebook')) {
+    return 'emerald';
+  }
+  if (id.includes('crimson') || id.includes('red') || id.includes('rose') || id.includes('saffron')) {
+    return 'crimson';
+  }
+  if (id.includes('classic') || id.includes('slate') || id.includes('dark')) {
+    return 'classic';
+  }
+  return 'indigo';
+}
+
+export interface ResolvedPdfThemeConfig {
+  themePresetId: string;
+  colorTheme: PdfColorTheme;
+  customBrandTheme?: CustomBrandTheme;
+  customBgImageUrl?: string;
+  customBgOverlayOpacity: number;
+  palette: A4ThemePalette;
+}
+
+export function resolveAdminFreePdfConfig(appConfig?: AppConfig): ResolvedPdfThemeConfig {
+  const slot: AdminFreeThemeConfig = appConfig?.freeThemePdf || DEFAULT_FREE_THEME_PDF;
+  const presetId = (slot.presetId || 'clean-paper').trim() || 'clean-paper';
+  const fallbackColor = mapPresetIdToVectorColor(presetId);
+
+  if (slot.mode === 'image' && slot.bgImageUrl) {
+    const palette = slot.customBrandTheme
+      ? buildA4PaletteFromHex(slot.customBrandTheme.accentColor, slot.customBrandTheme.bgColor)
+      : resolveA4Palette(presetId, undefined, fallbackColor);
+    return {
+      themePresetId: presetId,
+      colorTheme: fallbackColor,
+      customBrandTheme: slot.customBrandTheme,
+      customBgImageUrl: slot.bgImageUrl,
+      customBgOverlayOpacity: Math.max(15, Math.min(90, Number(slot.bgOverlayOpacity ?? 70))),
+      palette,
+    };
+  }
+
+  if (slot.mode === 'custom-brand' && slot.customBrandTheme) {
+    return {
+      themePresetId: 'custom-brand',
+      colorTheme: 'indigo',
+      customBrandTheme: slot.customBrandTheme,
+      customBgImageUrl: '',
+      customBgOverlayOpacity: 70,
+      palette: buildA4PaletteFromHex(slot.customBrandTheme.accentColor, slot.customBrandTheme.bgColor),
+    };
+  }
+
+  return {
+    themePresetId: presetId,
+    colorTheme: fallbackColor,
+    customBrandTheme: slot.customBrandTheme,
+    customBgImageUrl: '',
+    customBgOverlayOpacity: 70,
+    palette: resolveA4Palette(presetId, slot.customBrandTheme, fallbackColor),
+  };
 }
 
 export function resolveSlideCustomTheme(customBrand: CustomBrandTheme) {

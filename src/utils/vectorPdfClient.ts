@@ -12,7 +12,7 @@ import type {
   PdfDocumentData,
   PdfFontSize,
 } from './pdfStudioRenderer';
-import { resolveA4Palette } from './themePalette';
+import { resolveA4Palette, resolveAdminFreePdfConfig } from './themePalette';
 
 export interface VectorBoardHeaderMeta {
   boardName?: string;
@@ -108,9 +108,10 @@ function mapThemeIdToVectorColor(themeId?: string): PdfColorTheme {
 export function buildNotesVectorDocument(params: {
   note: TopicNoteDocument;
   settings: StudioSettings;
+  appConfig?: AppConfig;
   isProActive: boolean;
 }): PdfDocumentData {
-  const { note, settings, isProActive } = params;
+  const { note, settings, appConfig, isProActive } = params;
   const blocks: PdfBlock[] = [];
 
   if (note.overview?.trim()) {
@@ -154,7 +155,8 @@ export function buildNotesVectorDocument(params: {
     });
   }
 
-  const mappedColor = mapThemeIdToVectorColor(settings.themeId);
+  const freePdf = !isProActive ? resolveAdminFreePdfConfig(appConfig) : null;
+  const mappedColor = freePdf ? freePdf.colorTheme : mapThemeIdToVectorColor(settings.themeId);
   return {
     instituteName: settings.channelName?.trim() || 'QuizPatra Notes',
     docTitle: note.title?.trim() || 'Study Notes',
@@ -167,9 +169,15 @@ export function buildNotesVectorDocument(params: {
     logoUrl: isProActive ? settings.channelLogoUrl || '' : '',
     layoutMode: '1col',
     colorTheme: mappedColor,
-    themePresetId: settings.themeId,
-    customBrandTheme: settings.customBrandTheme,
-    customPalette: resolveA4Palette(settings.themeId, settings.customBrandTheme, mappedColor),
+    themePresetId: freePdf ? freePdf.themePresetId : settings.themeId,
+    customBrandTheme: freePdf ? freePdf.customBrandTheme : settings.customBrandTheme,
+    customPalette: freePdf
+      ? freePdf.palette
+      : resolveA4Palette(settings.themeId, settings.customBrandTheme, mappedColor),
+    customBgImageUrl: freePdf ? freePdf.customBgImageUrl : settings.customBgUrl || '',
+    customBgOverlayOpacity: freePdf
+      ? freePdf.customBgOverlayOpacity
+      : Math.max(15, Math.min(90, Number(settings.customBgOverlayOpacity ?? 70))),
     fontSize: 'medium',
     mcqMode: 'solved',
     showQuestionNumbers: true,
@@ -181,9 +189,10 @@ export function buildQuizVectorDocument(params: {
   mode: 'practice' | 'solved';
   questions: QuizQuestion[];
   settings: StudioSettings;
+  appConfig?: AppConfig;
   isProActive: boolean;
 }): PdfDocumentData {
-  const { mode, questions, settings, isProActive } = params;
+  const { mode, questions, settings, appConfig, isProActive } = params;
 
   const blocks: PdfBlock[] = (questions || []).map((q, idx) => ({
     id: q.id || `quiz-q-${idx + 1}`,
@@ -197,7 +206,8 @@ export function buildQuizVectorDocument(params: {
     explanation: q.explanation || '',
   }));
 
-  const mappedColor = mapThemeIdToVectorColor(settings.themeId);
+  const freePdf = !isProActive ? resolveAdminFreePdfConfig(appConfig) : null;
+  const mappedColor = freePdf ? freePdf.colorTheme : mapThemeIdToVectorColor(settings.themeId);
   return {
     instituteName: settings.channelName?.trim() || 'QuizPatra',
     docTitle: settings.quizTitle?.trim() || 'MCQ Practice Set',
@@ -213,9 +223,15 @@ export function buildQuizVectorDocument(params: {
     logoUrl: isProActive ? settings.channelLogoUrl || '' : '',
     layoutMode: '1col',
     colorTheme: mappedColor,
-    themePresetId: settings.themeId,
-    customBrandTheme: settings.customBrandTheme,
-    customPalette: resolveA4Palette(settings.themeId, settings.customBrandTheme, mappedColor),
+    themePresetId: freePdf ? freePdf.themePresetId : settings.themeId,
+    customBrandTheme: freePdf ? freePdf.customBrandTheme : settings.customBrandTheme,
+    customPalette: freePdf
+      ? freePdf.palette
+      : resolveA4Palette(settings.themeId, settings.customBrandTheme, mappedColor),
+    customBgImageUrl: freePdf ? freePdf.customBgImageUrl : settings.customBgUrl || '',
+    customBgOverlayOpacity: freePdf
+      ? freePdf.customBgOverlayOpacity
+      : Math.max(15, Math.min(90, Number(settings.customBgOverlayOpacity ?? 70))),
     fontSize: 'medium',
     mcqMode: mode,
     showQuestionNumbers: true,

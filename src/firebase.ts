@@ -28,12 +28,16 @@ import firebaseConfig from '../firebase-applet-config.json';
 import {
   ADMIN_EMAIL,
   DEFAULT_APP_CONFIG,
+  DEFAULT_FREE_THEME_16X9,
+  DEFAULT_FREE_THEME_9X16,
+  DEFAULT_FREE_THEME_PDF,
   isVviPlanId,
   normalizeSharePreviewFields,
   PLAN_DURATION_DAYS,
   VVI_PLAN_CREDITS,
 } from './constants/themes';
 import {
+  AdminFreeThemeConfig,
   AppConfig,
   BoardVviPaper,
   DailyStats,
@@ -277,6 +281,45 @@ export function subscribeAppConfig(
   );
 }
 
+function sanitizeFreeThemeConfig(
+  input: AdminFreeThemeConfig | undefined,
+  fallback: AdminFreeThemeConfig
+): Record<string, unknown> {
+  const src = input || fallback;
+  const mode =
+    src.mode === 'custom-brand' || src.mode === 'image' || src.mode === 'preset'
+      ? src.mode
+      : fallback.mode;
+  const presetId = (src.presetId || fallback.presetId || 'classic-slate').trim().slice(0, 40);
+  const bgImageUrl = (src.bgImageUrl || '').trim().slice(0, 140000);
+  const bgOverlayOpacity = Math.max(
+    0,
+    Math.min(90, Math.round(Number(src.bgOverlayOpacity ?? fallback.bgOverlayOpacity ?? 50)))
+  );
+  const isDarkSurface =
+    typeof src.isDarkSurface === 'boolean' ? src.isDarkSurface : Boolean(fallback.isDarkSurface);
+  const customBrandTheme = {
+    accentColor: (src.customBrandTheme?.accentColor || fallback.customBrandTheme?.accentColor || '#4F46E5')
+      .trim()
+      .slice(0, 20),
+    bgColor: (src.customBrandTheme?.bgColor || fallback.customBrandTheme?.bgColor || '#0F172A')
+      .trim()
+      .slice(0, 20),
+    isDarkSurface:
+      typeof src.customBrandTheme?.isDarkSurface === 'boolean'
+        ? src.customBrandTheme.isDarkSurface
+        : isDarkSurface,
+  };
+  return {
+    mode,
+    presetId,
+    customBrandTheme,
+    bgImageUrl,
+    bgOverlayOpacity,
+    isDarkSurface,
+  };
+}
+
 export async function saveAppConfig(config: AppConfig): Promise<void> {
   const path = 'appConfig/public';
   try {
@@ -318,6 +361,9 @@ export async function saveAppConfig(config: AppConfig): Promise<void> {
       notesPdfProOnly: Boolean(config.notesPdfProOnly),
       pdfStudioProOnly: Boolean(config.pdfStudioProOnly),
       vviProRequired: config.vviProRequired !== false,
+      freeTheme16x9: sanitizeFreeThemeConfig(config.freeTheme16x9, DEFAULT_FREE_THEME_16X9),
+      freeTheme9x16: sanitizeFreeThemeConfig(config.freeTheme9x16, DEFAULT_FREE_THEME_9X16),
+      freeThemePdf: sanitizeFreeThemeConfig(config.freeThemePdf, DEFAULT_FREE_THEME_PDF),
       footerTagline: (config.footerTagline || '').trim().slice(0, 180) || DEFAULT_APP_CONFIG.footerTagline,
       maintenanceMode: Boolean(config.maintenanceMode),
       maintenanceMessage: (config.maintenanceMessage || '').trim().slice(0, 320),

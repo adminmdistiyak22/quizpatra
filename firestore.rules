@@ -40,6 +40,24 @@ service cloud.firestore {
       );
     }
 
+    function isValidFreeThemeConfig(slot) {
+      return slot is map &&
+      slot.keys().hasAll(['mode', 'presetId']) &&
+      slot.keys().hasOnly(['mode', 'presetId', 'customBrandTheme', 'bgImageUrl', 'bgOverlayOpacity', 'isDarkSurface']) &&
+      slot.mode in ['preset', 'custom-brand', 'image'] &&
+      slot.presetId is string && slot.presetId.size() <= 40 &&
+      (!('bgImageUrl' in slot) || (slot.bgImageUrl is string && slot.bgImageUrl.size() <= 145000)) &&
+      (!('bgOverlayOpacity' in slot) || (slot.bgOverlayOpacity is number && slot.bgOverlayOpacity >= 0 && slot.bgOverlayOpacity <= 90)) &&
+      (!('isDarkSurface' in slot) || slot.isDarkSurface is bool) &&
+      (!('customBrandTheme' in slot) || (
+        slot.customBrandTheme is map &&
+        slot.customBrandTheme.keys().hasOnly(['accentColor', 'bgColor', 'isDarkSurface']) &&
+        (!('accentColor' in slot.customBrandTheme) || (slot.customBrandTheme.accentColor is string && slot.customBrandTheme.accentColor.size() <= 20)) &&
+        (!('bgColor' in slot.customBrandTheme) || (slot.customBrandTheme.bgColor is string && slot.customBrandTheme.bgColor.size() <= 20)) &&
+        (!('isDarkSurface' in slot.customBrandTheme) || slot.customBrandTheme.isDarkSurface is bool)
+      ));
+    }
+
     function isValidAppConfig(data) {
       return data.keys().hasAll([
         'plan1DayPrice', 'plan7DaysPrice', 'plan1MonthPrice', 'plan6MonthsPrice', 'plan1YearPrice',
@@ -55,6 +73,7 @@ service cloud.firestore {
         'instagramUrl', 'tutorialVideoUrl', 'supportEmail', 'announcementText',
         'aiPhotoScanEnabled', 'mcqStudioEnabled', 'notesStudioEnabled', 'pdfStudioEnabled', 'vviStudioEnabled',
         'aiPhotoProOnly', 'aiPhotoFreeDailyLimit', 'notesPdfProOnly', 'pdfStudioProOnly', 'vviProRequired',
+        'freeTheme16x9', 'freeTheme9x16', 'freeThemePdf',
         'footerTagline', 'maintenanceMode', 'maintenanceMessage',
         'updatedAt'
       ]) &&
@@ -94,6 +113,9 @@ service cloud.firestore {
       (!('notesPdfProOnly' in data) || data.notesPdfProOnly is bool) &&
       (!('pdfStudioProOnly' in data) || data.pdfStudioProOnly is bool) &&
       (!('vviProRequired' in data) || data.vviProRequired is bool) &&
+      (!('freeTheme16x9' in data) || isValidFreeThemeConfig(data.freeTheme16x9)) &&
+      (!('freeTheme9x16' in data) || isValidFreeThemeConfig(data.freeTheme9x16)) &&
+      (!('freeThemePdf' in data) || isValidFreeThemeConfig(data.freeThemePdf)) &&
       (!('footerTagline' in data) || (data.footerTagline is string && data.footerTagline.size() <= 180)) &&
       (!('maintenanceMode' in data) || data.maintenanceMode is bool) &&
       (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 320)) &&

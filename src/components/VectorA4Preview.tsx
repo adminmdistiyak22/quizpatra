@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { THEME_PRESETS } from '../constants/themes';
 import { AppConfig } from '../types';
 import {
   PdfBlock,
   PdfDocumentData,
   PdfFontSize,
 } from '../utils/pdfStudioRenderer';
-import { resolveA4Palette } from '../utils/themePalette';
+import { resolveA4Palette, resolveAdminFreePdfConfig } from '../utils/themePalette';
 
 interface VectorA4PreviewProps {
   doc: PdfDocumentData;
@@ -190,7 +191,22 @@ export const VectorA4Preview: React.FC<VectorA4PreviewProps> = ({
   const activeSlice = pages[safeIdx] || { items: [], includeAnswerKey: false };
   const totalPages = Math.max(1, pages.length);
 
-  const palette = resolveA4Palette(doc.themePresetId, doc.customBrandTheme, doc.colorTheme);
+  const activePreset = THEME_PRESETS.find((t) => t.id === doc.themePresetId);
+  const usingProOverride =
+    Boolean(doc.customBgImageUrl) ||
+    doc.themePresetId === 'custom-brand' ||
+    activePreset?.tier === 'pro';
+
+  const freePdfConfig = !isProActive && !usingProOverride ? resolveAdminFreePdfConfig(appConfig) : null;
+  const palette = freePdfConfig
+    ? freePdfConfig.palette
+    : resolveA4Palette(doc.themePresetId, doc.customBrandTheme, doc.colorTheme);
+  const previewBgImageUrl = freePdfConfig
+    ? freePdfConfig.customBgImageUrl
+    : doc.customBgImageUrl;
+  const previewBgVeilPct = freePdfConfig
+    ? freePdfConfig.customBgOverlayOpacity
+    : Math.max(15, Math.min(90, Number(doc.customBgOverlayOpacity ?? 70)));
   const isTwoCol = doc.layoutMode === '2col';
   const typo = getTypographyPx(doc.fontSize, isTwoCol);
 
@@ -225,7 +241,7 @@ export const VectorA4Preview: React.FC<VectorA4PreviewProps> = ({
       }
     >
       <div
-        className="relative bg-white text-slate-900 shadow-md mx-auto flex flex-col justify-between select-text"
+        className="relative bg-white text-slate-900 shadow-md mx-auto flex flex-col justify-between select-text overflow-hidden"
         style={{
           width: '794px',
           minHeight: '1123px',
@@ -233,9 +249,24 @@ export const VectorA4Preview: React.FC<VectorA4PreviewProps> = ({
           fontFamily: '"DM Sans", "Plus Jakarta Sans", "Noto Sans Devanagari", sans-serif',
         }}
       >
+        {/* Optional Custom Background Page Image + Readability Veil */}
+        {previewBgImageUrl && (
+          <>
+            <img
+              src={previewBgImageUrl}
+              alt=""
+              className="pointer-events-none absolute inset-0 w-full h-full object-cover"
+            />
+            <div
+              className="pointer-events-none absolute inset-0 bg-white"
+              style={{ opacity: previewBgVeilPct / 100 }}
+            />
+          </>
+        )}
+
         {/* Subtle Vector Watermark for Free users */}
         {!isProActive && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center overflow-hidden opacity-[0.07]">
+          <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center overflow-hidden opacity-[0.07]">
             <span
               className="font-extrabold tracking-widest -rotate-30 select-none text-[58px]"
               style={{ color: palette.accent }}
@@ -245,7 +276,7 @@ export const VectorA4Preview: React.FC<VectorA4PreviewProps> = ({
           </div>
         )}
 
-        <div>
+        <div className="relative z-10">
           {/* Top Accent Bar */}
           <div className="w-full h-[7px]" style={{ backgroundColor: palette.accent }} />
 
@@ -562,7 +593,7 @@ export const VectorA4Preview: React.FC<VectorA4PreviewProps> = ({
 
         {/* Footer */}
         <div
-          className="mx-[44px] py-[12px] border-t flex items-center justify-between text-[11px]"
+          className="relative z-10 mx-[44px] py-[12px] border-t flex items-center justify-between text-[11px]"
           style={{ borderColor: palette.border, color: palette.muted }}
         >
           <span className="truncate">{doc.footerText || ''}</span>
