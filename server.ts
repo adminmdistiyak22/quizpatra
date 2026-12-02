@@ -168,14 +168,26 @@ function isTransientAiError(err: unknown): boolean {
       : 0;
   return (
     status === 429 ||
+    status === 502 ||
     status === 503 ||
+    status === 504 ||
     status === 500 ||
     msg.includes('429') ||
+    msg.includes('502') ||
     msg.includes('503') ||
+    msg.includes('504') ||
     msg.includes('unavailable') ||
     msg.includes('resource_exhausted') ||
     msg.includes('timed out') ||
     msg.includes('timeout') ||
+    msg.includes('empty') ||
+    msg.includes('json') ||
+    msg.includes('unexpected') ||
+    msg.includes('fetch failed') ||
+    msg.includes('etimedout') ||
+    msg.includes('network') ||
+    msg.includes('socket') ||
+    msg.includes('econnrefused') ||
     msg.includes('econnreset')
   );
 }
@@ -190,9 +202,9 @@ async function generateWithFastFallback<T>(params: {
     timeoutMs: number;
     backoffMs: number;
   }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 32000, backoffMs: 700 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 24000, backoffMs: 1400 },
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 28000, backoffMs: 0 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 26000, backoffMs: 600 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 22000, backoffMs: 900 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 26000, backoffMs: 0 },
   ];
 
   let lastError: unknown;
@@ -225,7 +237,21 @@ function parseModelJson<T>(rawText: string): T {
   if (!cleaned) {
     throw new Error('Empty JSON response from AI');
   }
-  return JSON.parse(cleaned) as T;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch (directErr) {
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      const candidate = cleaned.slice(firstBrace, lastBrace + 1);
+      try {
+        return JSON.parse(candidate) as T;
+      } catch {
+        // Fall through to throw original error
+      }
+    }
+    throw directErr;
+  }
 }
 
 function cleanStr(val: unknown, maxLen: number): string {
@@ -529,9 +555,11 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
     return;
   }
 
-  if (!serverIsPro) {
-    addDailyMapCount(freeAiCallsByKey, quotaKey, 1);
-  }
+  const chargeFreeQuota = () => {
+    if (!serverIsPro) {
+      addDailyMapCount(freeAiCallsByKey, quotaKey, 1);
+    }
+  };
 
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
   const mode: ExtractMode =
@@ -588,10 +616,10 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
         .filter(Boolean)
         .join('\n');
 
-      const response = await generateWithFastFallback({
+      const mcqExtraction = await generateWithFastFallback({
         hasImages: images.length > 0,
-        run: (model, thinkingLevel) =>
-          ai.models.generateContent({
+        run: async (model, thinkingLevel) => {
+          const response = await ai.models.generateContent({
             model,
             contents: {
               parts: [...imageParts, { text: promptText }],
@@ -646,35 +674,56 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
                 required: ['quizTitle', 'subjectTag', 'questions'],
               },
             },
-          }),
+          });
+
+          const rawText = (response.text || '').trim();
+          const parsedPayload = parseModelJson<RawMcqPayload>(rawText);
+          const rawList = Array.isArray(parsedPayload.questions) ? parsedPayload.questions : [];
+          const baseTs = Date.now();
+          const normalizedList = rawList
+            .slice(0, 40)
+            .map((item, idx) => {
+              const row = (item || {}) as RawMcqItem;
+              const qText = cleanStr(row.question, 600);
+              const optA = stripOptionLabelPrefix(cleanStr(row.optionA, 260), 'A');
+              const optB = stripOptionLabelPrefix(cleanStr(row.optionB, 260), 'B');
+              const optC = stripOptionLabelPrefix(cleanStr(row.optionC, 260), 'C') || 'None of these';
+              const optD = stripOptionLabelPrefix(cleanStr(row.optionD, 260), 'D') || 'All of these';
+              if (!qText || !optA || !optB) return null;
+              const explanation = cleanStr(row.explanation, 500);
+              const optionsObj = { A: optA, B: optB, C: optC, D: optD };
+              const correctOption = resolveCorrectOption(row.correctOption, optionsObj, explanation);
+              return {
+                id: `ai-q-${baseTs}-${idx + 1}`,
+                question: qText,
+                options: optionsObj,
+                correctOption,
+                explanation,
+              };
+            })
+            .filter((q): q is NonNullable<typeof q> => q !== null);
+
+          if (normalizedList.length === 0) {
+            throw new Error('Empty JSON MCQ list from AI');
+          }
+          return { parsed: parsedPayload, normalized: normalizedList };
+        },
+      }).catch((err) => {
+        if (err instanceof Error && err.message.includes('Empty JSON MCQ list')) {
+          return null;
+        }
+        throw err;
       });
 
-      const rawText = (response.text || '{}').trim();
-      const parsed = parseModelJson<RawMcqPayload>(rawText);
-      const rawList = Array.isArray(parsed.questions) ? parsed.questions : [];
-      const baseTs = Date.now();
-      const normalized = rawList
-        .slice(0, 40)
-        .map((item, idx) => {
-          const row = (item || {}) as RawMcqItem;
-          const qText = cleanStr(row.question, 600);
-          const optA = stripOptionLabelPrefix(cleanStr(row.optionA, 260), 'A');
-          const optB = stripOptionLabelPrefix(cleanStr(row.optionB, 260), 'B');
-          const optC = stripOptionLabelPrefix(cleanStr(row.optionC, 260), 'C') || 'None of these';
-          const optD = stripOptionLabelPrefix(cleanStr(row.optionD, 260), 'D') || 'All of these';
-          if (!qText || !optA || !optB) return null;
-          const explanation = cleanStr(row.explanation, 500);
-          const optionsObj = { A: optA, B: optB, C: optC, D: optD };
-          const correctOption = resolveCorrectOption(row.correctOption, optionsObj, explanation);
-          return {
-            id: `ai-q-${baseTs}-${idx + 1}`,
-            question: qText,
-            options: optionsObj,
-            correctOption,
-            explanation,
-          };
-        })
-        .filter((q): q is NonNullable<typeof q> => q !== null);
+      if (!mcqExtraction || mcqExtraction.normalized.length === 0) {
+        res.status(422).json({
+          error:
+            'Image ya topic se valid MCQ extract nahi ho paya. Photo thodi aur clear upload karein ya topic likhein.',
+        });
+        return;
+      }
+
+      const { parsed, normalized } = mcqExtraction;
 
       // If model lazily placed every single correct answer in slot A, rotate safe questions so A/B/C/D stays balanced while preserving exact right-answer pairing
       if (normalized.length >= 3 && normalized.every((q) => q.correctOption === 'A')) {
@@ -692,14 +741,7 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
         });
       }
 
-      if (normalized.length === 0) {
-        res.status(422).json({
-          error:
-            'Image ya topic se valid MCQ extract nahi ho paya. Photo thodi aur clear upload karein ya topic likhein.',
-        });
-        return;
-      }
-
+      chargeFreeQuota();
       res.json({
         quizTitle: cleanStr(parsed.quizTitle, 120) || 'Scanned Copy MCQ Set',
         subjectTag: cleanStr(parsed.subjectTag, 80) || 'Photo Scan · Set 01',
@@ -964,10 +1006,13 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
             required: ['docTitle', 'blocks'],
           };
 
-      const response = await generateWithFastFallback({
+      const hasFilterInstruction = mode === 'pdf_exact' && images.length > 0 && topicPrompt.length >= 2;
+      const totalPages = Number(body.totalPages) || 0;
+
+      const pdfExtractionResult = await generateWithFastFallback({
         hasImages: images.length > 0,
-        run: (model, thinkingLevel) =>
-          ai.models.generateContent({
+        run: async (model, thinkingLevel) => {
+          const response = await ai.models.generateContent({
             model,
             contents: {
               parts: [...imageParts, { text: promptText }],
@@ -978,127 +1023,158 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
               responseMimeType: 'application/json',
               responseSchema: pdfResponseSchema,
             },
-          }),
-      });
+          });
 
-      const rawText = (response.text || '{}').trim();
-      const parsed = parseModelJson<{
-        docTitle?: unknown;
-        subtitle?: unknown;
-        blocks?: unknown;
-        questions?: unknown;
-      }>(rawText);
-      const baseTs = Date.now();
-      const mcqQuestionList = isMcqPdfPaper && Array.isArray(parsed.questions) ? parsed.questions : [];
-      const rawBlocks = isMcqPdfPaper
-        ? mcqQuestionList.map((q) => ({ ...(typeof q === 'object' && q ? q : {}), type: 'mcq' }))
-        : Array.isArray(parsed.blocks)
-        ? parsed.blocks
-        : [];
-      const normalizedBlocks = rawBlocks
-        .slice(0, 150)
-        .map((item, idx) => {
-          const row = (item || {}) as Record<string, unknown>;
-          const bType = String(row.type || 'text').toLowerCase();
+          const rawText = (response.text || '').trim();
+          const parsed = parseModelJson<{
+            docTitle?: unknown;
+            subtitle?: unknown;
+            blocks?: unknown;
+            questions?: unknown;
+          }>(rawText);
+          const baseTs = Date.now();
+          const mcqQuestionList = isMcqPdfPaper && Array.isArray(parsed.questions) ? parsed.questions : [];
+          const rawBlocks = isMcqPdfPaper
+            ? mcqQuestionList.map((q) => ({ ...(typeof q === 'object' && q ? q : {}), type: 'mcq' }))
+            : Array.isArray(parsed.blocks)
+            ? parsed.blocks
+            : [];
+          const normalizedBlocks = rawBlocks
+            .slice(0, 150)
+            .map((item, idx) => {
+              const row = (item || {}) as Record<string, unknown>;
+              const bType = String(row.type || 'text').toLowerCase();
 
-          if (bType === 'heading') {
-            const text = normalizeMathUnicode(cleanStr(row.heading ?? row.text, 500));
-            if (!text) return null;
-            return {
-              id: `pdf-blk-${baseTs}-${idx + 1}`,
-              type: 'heading' as const,
-              text,
-              align: 'left' as const,
-            };
-          }
+              if (bType === 'heading') {
+                const text = normalizeMathUnicode(cleanStr(row.heading ?? row.text, 500));
+                if (!text) return null;
+                return {
+                  id: `pdf-blk-${baseTs}-${idx + 1}`,
+                  type: 'heading' as const,
+                  text,
+                  align: 'left' as const,
+                };
+              }
 
-          if (bType === 'mcq') {
-            const question = normalizeMathUnicode(cleanParagraph(row.question ?? row.heading, 1600));
-            const optionA = stripOptionLabelPrefix(
-              normalizeMathUnicode(cleanStr(row.optionA, 600)),
-              'A'
-            );
-            const optionB = stripOptionLabelPrefix(
-              normalizeMathUnicode(cleanStr(row.optionB, 600)),
-              'B'
-            );
-            const optionC =
-              stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionC, 600)), 'C') || '-';
-            const optionD =
-              stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionD, 600)), 'D') || '-';
-            if (question && optionA && optionB) {
-              const explanation = normalizeMathUnicode(cleanParagraph(row.explanation, 1500));
-              const correctOption = resolveCorrectOption(
-                row.correctOption,
-                { A: optionA, B: optionB, C: optionC, D: optionD },
-                explanation
-              );
+              if (bType === 'mcq') {
+                const question = normalizeMathUnicode(cleanParagraph(row.question ?? row.heading, 1600));
+                const optionA = stripOptionLabelPrefix(
+                  normalizeMathUnicode(cleanStr(row.optionA, 600)),
+                  'A'
+                );
+                const optionB = stripOptionLabelPrefix(
+                  normalizeMathUnicode(cleanStr(row.optionB, 600)),
+                  'B'
+                );
+                const optionC =
+                  stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionC, 600)), 'C') || '-';
+                const optionD =
+                  stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionD, 600)), 'D') || '-';
+                if (question && optionA && optionB) {
+                  const explanation = normalizeMathUnicode(cleanParagraph(row.explanation, 1500));
+                  const correctOption = resolveCorrectOption(
+                    row.correctOption,
+                    { A: optionA, B: optionB, C: optionC, D: optionD },
+                    explanation
+                  );
+                  return {
+                    id: `pdf-blk-${baseTs}-${idx + 1}`,
+                    type: 'mcq' as const,
+                    question,
+                    optionA,
+                    optionB,
+                    optionC,
+                    optionD,
+                    correctOption,
+                    explanation,
+                    marks: cleanStr(row.marks, 40),
+                  };
+                }
+              }
+
+              const rawHeading = normalizeMathUnicode(cleanParagraph(row.heading, 1200));
+              const rawQuestion = normalizeMathUnicode(cleanParagraph(row.question, 1200));
+              const heading = rawHeading || rawQuestion;
+              let bodyText = normalizeMathUnicode(cleanParagraph(row.body ?? row.text, 12000));
+              if (rawHeading && rawQuestion && rawHeading !== rawQuestion) {
+                bodyText = bodyText ? `${rawQuestion}\n${bodyText}` : rawQuestion;
+              }
+              const bullets = Array.isArray(row.bullets)
+                ? row.bullets
+                    .slice(0, 60)
+                    .map((b) => normalizeMathUnicode(cleanParagraph(b, 1200)))
+                    .filter(Boolean)
+                : [];
+              const callout = normalizeMathUnicode(cleanParagraph(row.callout, 1500));
+              const marks = cleanStr(row.marks, 40);
+
+              if (!heading && !bodyText && bullets.length === 0 && !callout) return null;
               return {
                 id: `pdf-blk-${baseTs}-${idx + 1}`,
-                type: 'mcq' as const,
-                question,
-                optionA,
-                optionB,
-                optionC,
-                optionD,
-                correctOption,
-                explanation,
-                marks: cleanStr(row.marks, 40),
+                type: 'text' as const,
+                heading,
+                body: bodyText,
+                bullets,
+                callout,
+                marks,
               };
+            })
+            .filter((b): b is NonNullable<typeof b> => b !== null);
+
+          const mergedBlocks: typeof normalizedBlocks = [];
+          for (const blk of normalizedBlocks) {
+            const prev = mergedBlocks[mergedBlocks.length - 1];
+            if (
+              prev &&
+              prev.type === 'text' &&
+              blk.type === 'text' &&
+              prev.heading &&
+              !blk.heading &&
+              prev.bullets.length === 0 &&
+              !prev.callout &&
+              (!prev.body || (mode === 'pdf_create' && prev.body.length <= 220))
+            ) {
+              prev.body = [prev.body, blk.body].filter(Boolean).join('\n');
+              prev.bullets = blk.bullets;
+              prev.callout = blk.callout;
+              if (!prev.marks && blk.marks) prev.marks = blk.marks;
+              continue;
             }
+            mergedBlocks.push(blk);
           }
 
-          const rawHeading = normalizeMathUnicode(cleanParagraph(row.heading, 1200));
-          const rawQuestion = normalizeMathUnicode(cleanParagraph(row.question, 1200));
-          const heading = rawHeading || rawQuestion;
-          let bodyText = normalizeMathUnicode(cleanParagraph(row.body ?? row.text, 12000));
-          if (rawHeading && rawQuestion && rawHeading !== rawQuestion) {
-            bodyText = bodyText ? `${rawQuestion}\n${bodyText}` : rawQuestion;
+          if (mergedBlocks.length === 0 && !(hasFilterInstruction && totalPages > 1)) {
+            throw new Error('Empty JSON PDF blocks from AI');
           }
-          const bullets = Array.isArray(row.bullets)
-            ? row.bullets
-                .slice(0, 60)
-                .map((b) => normalizeMathUnicode(cleanParagraph(b, 1200)))
-                .filter(Boolean)
-            : [];
-          const callout = normalizeMathUnicode(cleanParagraph(row.callout, 1500));
-          const marks = cleanStr(row.marks, 40);
-
-          if (!heading && !bodyText && bullets.length === 0 && !callout) return null;
-          return {
-            id: `pdf-blk-${baseTs}-${idx + 1}`,
-            type: 'text' as const,
-            heading,
-            body: bodyText,
-            bullets,
-            callout,
-            marks,
-          };
-        })
-        .filter((b): b is NonNullable<typeof b> => b !== null);
-
-      const mergedBlocks: typeof normalizedBlocks = [];
-      for (const blk of normalizedBlocks) {
-        const prev = mergedBlocks[mergedBlocks.length - 1];
-        if (
-          prev &&
-          prev.type === 'text' &&
-          blk.type === 'text' &&
-          prev.heading &&
-          !blk.heading &&
-          prev.bullets.length === 0 &&
-          !prev.callout &&
-          (!prev.body || (mode === 'pdf_create' && prev.body.length <= 220))
-        ) {
-          prev.body = [prev.body, blk.body].filter(Boolean).join('\n');
-          prev.bullets = blk.bullets;
-          prev.callout = blk.callout;
-          if (!prev.marks && blk.marks) prev.marks = blk.marks;
-          continue;
+          return { parsed, mergedBlocks };
+        },
+      }).catch((err) => {
+        if (err instanceof Error && err.message.includes('Empty JSON PDF blocks')) {
+          return null;
         }
-        mergedBlocks.push(blk);
+        throw err;
+      });
+
+      if (!pdfExtractionResult || pdfExtractionResult.mergedBlocks.length === 0) {
+        if (pdfExtractionResult && hasFilterInstruction && totalPages > 1) {
+          chargeFreeQuota();
+          res.json({
+            docTitle: '',
+            subtitle: '',
+            blocks: [],
+            filteredOut: true,
+          });
+          return;
+        }
+        res.status(422).json({
+          error: hasFilterInstruction
+            ? `Uploaded photo par "${topicPrompt}" se matching content nahi mila. Photo ya instruction check karein.`
+            : 'PDF content taiyar nahi ho paya. Thoda aur clear topic ya photo try karein.',
+        });
+        return;
       }
 
+      const { parsed, mergedBlocks } = pdfExtractionResult;
       const mcqBlocks = mergedBlocks.filter(
         (b): b is Extract<(typeof mergedBlocks)[number], { type: 'mcq' }> => b.type === 'mcq'
       );
@@ -1118,29 +1194,10 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
         });
       }
 
-      if (mergedBlocks.length === 0) {
-        const hasFilterInstruction = mode === 'pdf_exact' && images.length > 0 && topicPrompt.length >= 2;
-        const totalPages = Number(body.totalPages) || 0;
-        if (hasFilterInstruction && totalPages > 1) {
-          res.json({
-            docTitle: '',
-            subtitle: '',
-            blocks: [],
-            filteredOut: true,
-          });
-          return;
-        }
-        res.status(422).json({
-          error: hasFilterInstruction
-            ? `Uploaded photo par "${topicPrompt}" se matching content nahi mila. Photo ya instruction check karein.`
-            : 'PDF content taiyar nahi ho paya. Thoda aur clear topic ya photo try karein.',
-        });
-        return;
-      }
-
       const defaultDocTitle =
         mode === 'pdf_exact' ? '' : topicPrompt.slice(0, 80) || 'Study Document';
 
+      chargeFreeQuota();
       res.json({
         docTitle: normalizeMathUnicode(cleanStr(parsed.docTitle, 200)) || defaultDocTitle,
         subtitle: normalizeMathUnicode(cleanStr(parsed.subtitle, 160)),
@@ -1191,10 +1248,10 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
             .filter(Boolean)
             .join('\n');
 
-    const response = await generateWithFastFallback({
+    const notesResult = await generateWithFastFallback({
       hasImages: images.length > 0,
-      run: (model, thinkingLevel) =>
-        ai.models.generateContent({
+      run: async (model, thinkingLevel) => {
+        const response = await ai.models.generateContent({
           model,
           contents: {
             parts: [...imageParts, { text: notesPrompt }],
@@ -1241,45 +1298,58 @@ async function handleExtractFromImages(req: Request, res: Response): Promise<voi
               required: ['title', 'subject', 'overview', 'sections'],
             },
           },
-        }),
+        });
+
+        const rawText = (response.text || '').trim();
+        const parsed = parseModelJson<RawNotesPayload>(rawText);
+        const rawSections = Array.isArray(parsed.sections) ? parsed.sections : [];
+        const baseTs = Date.now();
+        const sections = rawSections
+          .slice(0, 40)
+          .map((sec, idx) => {
+            const s = (sec || {}) as RawNoteSection;
+            const heading = cleanStr(s.heading, 400);
+            const summary = cleanParagraph(s.summary, 5000);
+            const bullets = Array.isArray(s.bulletPoints)
+              ? s.bulletPoints
+                  .slice(0, 30)
+                  .map((b) => cleanStr(b, 900))
+                  .filter(Boolean)
+              : [];
+            if (!heading && !summary && bullets.length === 0) return null;
+            return {
+              id: `sec-${baseTs}-${idx + 1}`,
+              heading: heading || `Section ${idx + 1}`,
+              summary,
+              bulletPoints: bullets,
+              keyFormulaOrFact: cleanStr(s.keyFormulaOrFact, 800),
+              example: cleanStr(s.example, 1000),
+            };
+          })
+          .filter((s): s is NonNullable<typeof s> => s !== null);
+
+        const cleanOverview = cleanParagraph(parsed.overview, 3000);
+        if (sections.length === 0 && !cleanOverview) {
+          throw new Error('Empty JSON notes payload from AI');
+        }
+        return { parsed, sections, cleanOverview, baseTs };
+      },
+    }).catch((err) => {
+      if (err instanceof Error && err.message.includes('Empty JSON notes payload')) {
+        return null;
+      }
+      throw err;
     });
 
-    const rawText = (response.text || '{}').trim();
-    const parsed = parseModelJson<RawNotesPayload>(rawText);
-    const rawSections = Array.isArray(parsed.sections) ? parsed.sections : [];
-    const baseTs = Date.now();
-    const sections = rawSections
-      .slice(0, 40)
-      .map((sec, idx) => {
-        const s = (sec || {}) as RawNoteSection;
-        const heading = cleanStr(s.heading, 400);
-        const summary = cleanParagraph(s.summary, 5000);
-        const bullets = Array.isArray(s.bulletPoints)
-          ? s.bulletPoints
-              .slice(0, 30)
-              .map((b) => cleanStr(b, 900))
-              .filter(Boolean)
-          : [];
-        if (!heading && !summary && bullets.length === 0) return null;
-        return {
-          id: `sec-${baseTs}-${idx + 1}`,
-          heading: heading || `Section ${idx + 1}`,
-          summary,
-          bulletPoints: bullets,
-          keyFormulaOrFact: cleanStr(s.keyFormulaOrFact, 800),
-          example: cleanStr(s.example, 1000),
-        };
-      })
-      .filter((s): s is NonNullable<typeof s> => s !== null);
-
-    const cleanOverview = cleanParagraph(parsed.overview, 3000);
-    if (sections.length === 0 && !cleanOverview) {
+    if (!notesResult) {
       res.status(422).json({
         error: 'Image ya text se content read nahi ho paya. Photo thodi aur clear upload karein ya topic likhein.',
       });
       return;
     }
 
+    const { parsed, sections, cleanOverview, baseTs } = notesResult;
+    chargeFreeQuota();
     res.json({
       note: {
         id: `topic-${baseTs}`,
@@ -1539,16 +1609,41 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
 
   const systemInstruction = `You are a Chief Board Paper Forecaster & 7-Year PYQ Analyst for 2027 ${board} Board Exams (Class ${classLevel} ${subject}). Your ONLY rule: select strictly high-probability (>85% chance, 86–98%) 2027 Board Exam questions by analyzing 5–7 year PYQ trends, 2–3 year missing/due topics, highest-weightage syllabus chapters, and annual repeat patterns. Never include low-chance or 50-50 questions, and NEVER include answers.`;
 
-  const timeoutMs = count > 25 ? 55000 : 34000;
+  const timeoutMs = count > 25 ? 36000 : 26000;
   const attempts: Array<{ model: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite'; thinkingLevel: ThinkingLevel; backoffMs: number }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, backoffMs: 700 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, backoffMs: 1400 },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, backoffMs: 600 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, backoffMs: 900 },
     { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, backoffMs: 0 },
   ];
 
-  let responseText = '';
-  let lastError: unknown;
+  const releaseLock = () => {
+    if (lockedUid) {
+      vviInFlightUids.delete(lockedUid);
+      lockedUid = null;
+    }
+  };
+  req.on('close', () => {
+    if (!res.writableEnded) {
+      releaseLock();
+    }
+  });
+
   try {
+    let baseTs = Date.now();
+    let normalizedQuestions: Array<{
+      id: string;
+      questionNumber: number;
+      questionType: string;
+      questionText: string;
+      options?: { A: string; B: string; C: string; D: string };
+      marks: string;
+      chancePercent: number;
+      chanceLabel: string;
+      reason2027: string;
+      topicTag: string;
+    }> = [];
+    let lastError: unknown;
+
     for (let i = 0; i < attempts.length; i++) {
       const attempt = attempts[i];
       try {
@@ -1605,8 +1700,80 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
           timeoutMs,
           attempt.model
         );
-        responseText = (result.text || '').trim();
-        if (responseText) break;
+        const responseText = (result.text || '').trim();
+        if (!responseText) {
+          throw new Error('Empty AI response');
+        }
+        const parsed = parseModelJson<{ questions?: unknown }>(responseText);
+        const rawList = Array.isArray(parsed.questions) ? parsed.questions : [];
+        baseTs = Date.now();
+        const mapped = rawList
+          .slice(0, count)
+          .map((item, idx) => {
+            const row = (item || {}) as Record<string, unknown>;
+            const rawType = cleanStr(row.questionType, 40);
+            const qType =
+              selectedTypes.find((t) => t.toLowerCase() === rawType.toLowerCase()) ||
+              selectedTypes[idx % selectedTypes.length];
+
+            const qText = normalizeMathUnicode(
+              cleanParagraph(row.questionText, 1800).replace(/^Q\s*\d+[\.\:\)\-]\s*/i, '')
+            );
+            if (!qText) return null;
+
+            const isMcq = qType === 'MCQ';
+            const optA = isMcq
+              ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionA, 320)), 'A')
+              : '';
+            const optB = isMcq
+              ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionB, 320)), 'B')
+              : '';
+            const optC = isMcq
+              ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionC, 320)), 'C')
+              : '';
+            const optD = isMcq
+              ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionD, 320)), 'D')
+              : '';
+
+            const finalType = isMcq && (!optA || !optB) ? (selectedTypes.find((t) => t !== 'MCQ') || 'Short Question') : qType;
+            const marks = cleanStr(row.marks, 30) || getDefaultMarksForType(finalType, board);
+            const chancePercent = normalizeChancePercent(row.chancePercent);
+            const chanceLabel = `2027 me Aane ka Chance: ${chancePercent}%`;
+            const reason2027 =
+              cleanStr(row.reason2027, 240) ||
+              'Syllabus ke high-weightage aur 2–3 saal ke repeat pattern ke hisab se 2027 me aane ka strong chance hai.';
+            const topicTag = cleanStr(row.topicTag, 60);
+
+            return {
+              id: `vvi-${baseTs}-${idx + 1}`,
+              questionNumber: idx + 1,
+              questionType: finalType,
+              questionText: qText,
+              ...(finalType === 'MCQ'
+                ? {
+                    options: {
+                      A: optA,
+                      B: optB,
+                      C: optC || 'None of these',
+                      D: optD || 'All of these',
+                    },
+                  }
+                : {}),
+              marks,
+              chancePercent,
+              chanceLabel,
+              reason2027,
+              topicTag,
+            };
+          })
+          .filter((q): q is NonNullable<typeof q> => q !== null)
+          .map((q, idx) => ({ ...q, questionNumber: idx + 1 }));
+
+        if (mapped.length === 0) {
+          throw new Error('Empty JSON VVI list from AI');
+        }
+        normalizedQuestions = mapped;
+        break;
       } catch (err) {
         lastError = err;
         const status =
@@ -1622,77 +1789,10 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
       }
     }
 
-    if (!responseText) {
-      throw lastError || new Error('Empty AI response');
-    }
-
-    const parsed = parseModelJson<{ questions?: unknown }>(responseText);
-    const rawList = Array.isArray(parsed.questions) ? parsed.questions : [];
-    const baseTs = Date.now();
-
-    const normalizedQuestions = rawList
-      .slice(0, count)
-      .map((item, idx) => {
-        const row = (item || {}) as Record<string, unknown>;
-        const rawType = cleanStr(row.questionType, 40);
-        const qType =
-          selectedTypes.find((t) => t.toLowerCase() === rawType.toLowerCase()) ||
-          selectedTypes[idx % selectedTypes.length];
-
-        const qText = normalizeMathUnicode(
-          cleanParagraph(row.questionText, 1800).replace(/^Q\s*\d+[\.\:\)\-]\s*/i, '')
-        );
-        if (!qText) return null;
-
-        const isMcq = qType === 'MCQ';
-        const optA = isMcq
-          ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionA, 320)), 'A')
-          : '';
-        const optB = isMcq
-          ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionB, 320)), 'B')
-          : '';
-        const optC = isMcq
-          ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionC, 320)), 'C')
-          : '';
-        const optD = isMcq
-          ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionD, 320)), 'D')
-          : '';
-
-        const finalType = isMcq && (!optA || !optB) ? (selectedTypes.find((t) => t !== 'MCQ') || 'Short Question') : qType;
-        const marks = cleanStr(row.marks, 30) || getDefaultMarksForType(finalType, board);
-        const chancePercent = normalizeChancePercent(row.chancePercent);
-        const chanceLabel = `2027 me Aane ka Chance: ${chancePercent}%`;
-        const reason2027 =
-          cleanStr(row.reason2027, 240) ||
-          'Syllabus ke high-weightage aur 2–3 saal ke repeat pattern ke hisab se 2027 me aane ka strong chance hai.';
-        const topicTag = cleanStr(row.topicTag, 60);
-
-        return {
-          id: `vvi-${baseTs}-${idx + 1}`,
-          questionNumber: idx + 1,
-          questionType: finalType,
-          questionText: qText,
-          ...(finalType === 'MCQ'
-            ? {
-                options: {
-                  A: optA,
-                  B: optB,
-                  C: optC || 'None of these',
-                  D: optD || 'All of these',
-                },
-              }
-            : {}),
-          marks,
-          chancePercent,
-          chanceLabel,
-          reason2027,
-          topicTag,
-        };
-      })
-      .filter((q): q is NonNullable<typeof q> => q !== null)
-      .map((q, idx) => ({ ...q, questionNumber: idx + 1 }));
-
     if (normalizedQuestions.length === 0) {
+      if (lastError) {
+        throw lastError;
+      }
       res.status(422).json({
         error: 'Board VVI questions generate nahi ho paye. Kripya dubara Generate click karein.',
       });
@@ -1737,6 +1837,7 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
     });
   } catch (err) {
     console.error('Board VVI API error:', err);
+    if (res.headersSent) return;
     const status =
       typeof err === 'object' && err !== null && 'status' in err
         ? Number((err as { status?: unknown }).status)
@@ -1769,9 +1870,7 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
       error: 'Board VVI questions generate karne me temporary error aaya. Dubara try karein.',
     });
   } finally {
-    if (lockedUid) {
-      vviInFlightUids.delete(lockedUid);
-    }
+    releaseLock();
   }
 }
 
@@ -1972,27 +2071,28 @@ async function startServer() {
       });
 
       if (!serverIsProActive) {
+        const dailyPdfLimit = Math.max(1, Math.min(50, serverCfg.freePdfDailyPageLimit || 3));
         const quotaKey = authUser ? `uid:${authUser.uid}` : `ip:${ip}`;
         const usedOnServer = getDailyMapCount(freePdfPagesByKey, quotaKey);
-        const serverRemaining = Math.max(0, 3 - usedOnServer);
+        const serverRemaining = Math.max(0, dailyPdfLimit - usedOnServer);
         const clientMax =
           typeof body.maxAllowedPages === 'number' && Number.isFinite(body.maxAllowedPages)
             ? Math.max(0, Math.floor(body.maxAllowedPages))
-            : 3;
+            : dailyPdfLimit;
         const maxAllowed = Math.min(serverRemaining, clientMax);
 
         if (pageCount > maxAllowed) {
           const errorMsg =
             maxAllowed <= 0
-              ? 'Aaj ke 3/3 Free PDF pages poore ho gaye hain. Kal dobara 3 pages milenge ya unlimited PDF pages ke liye Pro Plan lein.'
-              : maxAllowed >= 3
-              ? `Free Plan me daily sirf 3 PDF pages hi free hain (is PDF me ${pageCount} pages hain). Unlimited pages ke liye Pro Plan lein.`
-              : `Aaj sirf ${maxAllowed}/3 Free PDF page bacha hai, jabki is PDF me ${pageCount} pages hain. Unlimited pages ke liye Pro Plan lein.`;
+              ? `Aaj ke ${dailyPdfLimit}/${dailyPdfLimit} Free PDF pages poore ho gaye hain. Kal dobara ${dailyPdfLimit} pages milenge ya unlimited PDF pages ke liye Pro Plan lein.`
+              : maxAllowed >= dailyPdfLimit
+              ? `Free Plan me daily sirf ${dailyPdfLimit} PDF pages hi free hain (is PDF me ${pageCount} pages hain). Unlimited pages ke liye Pro Plan lein.`
+              : `Aaj sirf ${maxAllowed}/${dailyPdfLimit} Free PDF page bacha hai, jabki is PDF me ${pageCount} pages hain. Unlimited pages ke liye Pro Plan lein.`;
           res.status(403).json({
             code: 'FREE_PDF_PAGE_LIMIT',
             pageCount,
             maxAllowedPages: maxAllowed,
-            dailyLimit: 3,
+            dailyLimit: dailyPdfLimit,
             error: errorMsg,
           });
           return;

@@ -16,6 +16,7 @@ import {
   Eye,
   FileText,
   Heading,
+  History,
   Image as ImageIcon,
   LayoutGrid,
   ListChecks,
@@ -52,7 +53,15 @@ import {
   resolveAdminFreePdfConfig,
 } from '../utils/themePalette';
 import { BrandThemeSelector } from './BrandThemeSelector';
+import { StudioHistoryPanel } from './StudioHistoryPanel';
 import { VectorA4Preview } from './VectorA4Preview';
+import {
+  PdfHistoryItem,
+  buildPdfFingerprint,
+  loadStudioHistory,
+  removeStudioHistoryEntry,
+  saveStudioHistoryEntry,
+} from '../utils/studioHistoryStorage';
 import {
   AiLanguageHint,
   CompressedScanImage,
@@ -531,6 +540,10 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   const [activePageIndex, setActivePageIndex] = useState(0);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [proGateAction, setProGateAction] = useState<(() => void) | null>(null);
+  const [pdfHistory, setPdfHistory] = useState<PdfHistoryItem[]>([]);
+  const [showPdfHistory, setShowPdfHistory] = useState(false);
+  const [downloadingHistoryId, setDownloadingHistoryId] = useState<string | null>(null);
+  const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
 
   const usingProPdfTheme = useMemo(() => {
     if (doc.customBgImageUrl) return true;
@@ -556,6 +569,42 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       // Ignore storage quota errors
     }
   }, [doc]);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadStudioHistory('pdf').then((list) => {
+      if (!cancelled) setPdfHistory(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const recordPdfHistorySnapshot = async (
+    targetDoc: PdfDocumentData,
+    sourceLabel: string
+  ) => {
+    if (!targetDoc.blocks || targetDoc.blocks.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const item: PdfHistoryItem = {
+      id: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: targetDoc.docTitle.trim() || 'Untitled PDF Document',
+      subtitle:
+        targetDoc.subtitle.trim() ||
+        targetDoc.instituteName.trim() ||
+        targetDoc.batchOrClass.trim() ||
+        'A4 PDF Document',
+      blockCount: targetDoc.blocks.length,
+      source: sourceLabel,
+      fingerprint: buildPdfFingerprint(targetDoc),
+      doc: targetDoc,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const updated = await saveStudioHistoryEntry('pdf', item);
+    setPdfHistory(updated);
+    if (updated[0]) setActiveHistoryId(updated[0].id);
+  };
 
   const handleTotalPagesChange = useCallback((nextTotal: number) => {
     const safeTotal = Math.max(1, nextTotal);
@@ -594,33 +643,35 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       subtitle?: string;
       batchOrClass?: string;
       clearSampleHeaderMeta?: boolean;
+      sourceLabel?: string;
     }
   ) => {
-    setDoc((prev) => {
-      const isReplacing = insertMode === 'replace';
-      const mergedBlocks = isReplacing ? newBlocks : [...prev.blocks, ...newBlocks];
-      return {
-        ...prev,
-        docTitle: isReplacing ? meta?.title ?? prev.docTitle : prev.docTitle,
-        subtitle: isReplacing ? meta?.subtitle ?? '' : prev.subtitle,
-        batchOrClass:
-          meta?.batchOrClass !== undefined
-            ? meta.batchOrClass
-            : isReplacing && meta?.clearSampleHeaderMeta
-            ? ''
-            : prev.batchOrClass,
-        timeLimit: isReplacing && meta?.clearSampleHeaderMeta ? '' : prev.timeLimit,
-        maxMarks: isReplacing && meta?.clearSampleHeaderMeta ? '' : prev.maxMarks,
-        blocks: mergedBlocks,
-      };
-    });
+    const isReplacing = insertMode === 'replace';
+    const mergedBlocks = isReplacing ? newBlocks : [...doc.blocks, ...newBlocks];
+    const nextDoc: PdfDocumentData = {
+      ...doc,
+      docTitle: isReplacing ? meta?.title ?? doc.docTitle : doc.docTitle,
+      subtitle: isReplacing ? meta?.subtitle ?? '' : doc.subtitle,
+      batchOrClass:
+        meta?.batchOrClass !== undefined
+          ? meta.batchOrClass
+          : isReplacing && meta?.clearSampleHeaderMeta
+          ? ''
+          : doc.batchOrClass,
+      timeLimit: isReplacing && meta?.clearSampleHeaderMeta ? '' : doc.timeLimit,
+      maxMarks: isReplacing && meta?.clearSampleHeaderMeta ? '' : doc.maxMarks,
+      blocks: mergedBlocks,
+    };
+    setDoc(nextDoc);
     if (insertMode === 'replace') {
       setActivePageIndex(0);
     }
+    void recordPdfHistorySnapshot(nextDoc, meta?.sourceLabel || 'PDF Created');
   };
 
   // 1-Click Subject & Topic PDF Generator
   const handleGenerateTopicPdf = async (overrideTopic?: string) => {
+    if (generatingTopicPdf) return;
     if (!checkAiScanQuota()) return;
     const finalTopic = (overrideTopic ?? topicInput).trim();
     if (finalTopic.length < 2) {
@@ -645,6 +696,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         subtitle: created.subtitle,
         batchOrClass: classLevel.trim() || undefined,
         clearSampleHeaderMeta: !classLevel.trim(),
+        sourceLabel: '1-Click Topic',
       });
       if (!isProActive) incrementFreeAiScansToday(user?.uid);
       onNotify('success', `${blocks.length} blocks ke saath A4 PDF Preview taiyar hai!`);
@@ -675,6 +727,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   };
 
   const handleScanImagesToPdf = async () => {
+    if (scanningImages) return;
     if (!checkAiScanQuota()) return;
     if (scanImages.length === 0 && scanPrompt.trim().length < 2) {
       onNotify('info', 'Kam se kam 1 photo upload/capture karein ya topic likhein.');
@@ -724,29 +777,37 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
             while (nextIndex < total) {
               const i = nextIndex;
               nextIndex += 1;
-              try {
-                const extracted = await extractExactPdfBlocksFromImages({
-                  images: [scanImages[i]],
-                  topicPrompt: scanPrompt.trim(),
-                  languageHint: langHint,
-                  pdfFocus: scanContentMode,
-                  subject: selectedSubject,
-                  pageNumber: i + 1,
-                  totalPages: total,
-                });
-                if (!extracted.filteredOut && extracted.blocks.length > 0) {
-                  pageResults[i] = {
-                    docTitle: extracted.docTitle,
-                    subtitle: extracted.subtitle,
-                    blocks: mapExtractedPayloadToBlocks(extracted.blocks, baseTs + i * 1000),
-                  };
+              let pageSuccess = false;
+              for (let pageAttempt = 0; pageAttempt < 2 && !pageSuccess; pageAttempt++) {
+                try {
+                  if (pageAttempt > 0) {
+                    await new Promise((r) => setTimeout(r, 500));
+                  }
+                  const extracted = await extractExactPdfBlocksFromImages({
+                    images: [scanImages[i]],
+                    topicPrompt: scanPrompt.trim(),
+                    languageHint: langHint,
+                    pdfFocus: scanContentMode,
+                    subject: selectedSubject,
+                    pageNumber: i + 1,
+                    totalPages: total,
+                  });
+                  if (!extracted.filteredOut && extracted.blocks.length > 0) {
+                    pageResults[i] = {
+                      docTitle: extracted.docTitle,
+                      subtitle: extracted.subtitle,
+                      blocks: mapExtractedPayloadToBlocks(extracted.blocks, baseTs + i * 1000),
+                    };
+                  }
+                  pageSuccess = true;
+                } catch {
+                  if (pageAttempt === 1) {
+                    failedPages.push(i + 1);
+                  }
                 }
-              } catch {
-                failedPages.push(i + 1);
-              } finally {
-                completedCount += 1;
-                setScanProgressText(`${completedCount}/${total} pages read ho gaye...`);
               }
+              completedCount += 1;
+              setScanProgressText(`${completedCount}/${total} pages read ho gaye...`);
             }
           })
         );
@@ -774,6 +835,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         title: detectedTitle || 'Scanned Study Document',
         subtitle: detectedSubtitle,
         clearSampleHeaderMeta: true,
+        sourceLabel: 'AI Photo Scan',
       });
       if (!isProActive) incrementFreeAiScansToday(user?.uid);
       if (failedPages.length > 0) {
@@ -815,6 +877,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
       title: scanPrompt.trim() || 'Scanned Photo Document',
       subtitle: '',
       clearSampleHeaderMeta: true,
+      sourceLabel: 'Photo PDF',
     });
     setScanImages([]);
     setScanPrompt('');
@@ -841,6 +904,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
     applyIncomingBlocks(converted.blocks, {
       title: converted.title,
       subtitle: converted.subtitle,
+      sourceLabel: 'Write / Paste',
     });
     setRawPasteText('');
     onNotify('success', `${converted.blocks.length} block(s) turant PDF Preview me aa gaye!`);
@@ -848,6 +912,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
 
   // Optional AI Polish for messy rough pasted text of ANY subject
   const handleFormatPasteWithAi = async () => {
+    if (formattingPasteWithAi) return;
     if (!checkAiScanQuota()) return;
     const trimmed = rawPasteText.trim();
     if (trimmed.length < 10) {
@@ -868,6 +933,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         title: formatted.docTitle,
         subtitle: formatted.subtitle,
         clearSampleHeaderMeta: true,
+        sourceLabel: 'AI Format',
       });
       if (!isProActive) incrementFreeAiScansToday(user?.uid);
       setRawPasteText('');
@@ -979,6 +1045,7 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
   };
 
   const executeDownloadPdf = async (forceFreeTheme = false) => {
+    if (exportingPdf) return;
     if (doc.blocks.length === 0) {
       onNotify('info', 'PDF banane ke liye kam se kam 1 block add karein.');
       return;
@@ -1009,14 +1076,18 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           .replace(/[^a-z0-9]+/g, '-')
           .replace(/^-|-$/g, '') || 'study-pdf';
       a.download = `${slug}-hq.pdf`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
       onTrackExport();
+      void recordPdfHistorySnapshot(effectiveDoc, 'PDF Export');
       if (!isProActive) {
-        const left = getRemainingFreePdfPagesToday(user?.uid);
+        const pdfLimit = Math.max(1, Math.min(50, Math.round(Number(appConfig.freePdfDailyPageLimit) || 3)));
+        const left = getRemainingFreePdfPagesToday(user?.uid, pdfLimit);
         onNotify(
           'success',
-          `High-Quality Print-Ready A4 PDF download ho gayi! (Aaj ${left}/3 Free PDF page bache hain)`
+          `High-Quality Print-Ready A4 PDF download ho gayi! (Aaj ${left}/${pdfLimit} Free PDF page bache hain)`
         );
       } else {
         onNotify('success', 'High-Quality Print-Ready A4 PDF download ho gayi!');
@@ -1026,11 +1097,100 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         onNotify('info', err.message);
         onOpenPlans();
       } else {
-        onNotify('error', 'PDF generate karne me problem aayi.');
+        onNotify('error', (err as Error).message || 'PDF generate karne me problem aayi.');
       }
     } finally {
       setExportingPdf(false);
     }
+  };
+
+  const handleLoadHistoryItem = (id: string) => {
+    const found = pdfHistory.find((h) => h.id === id);
+    if (!found) return;
+    setDoc(found.doc);
+    setActivePageIndex(0);
+    setLeftCardTab('create');
+    setActiveHistoryId(found.id);
+    setShowPdfHistory(false);
+    onNotify('success', `"${found.title}" History se load ho gaya!`);
+  };
+
+  const handleDownloadHistoryPdf = async (id: string) => {
+    if (downloadingHistoryId) return;
+    const found = pdfHistory.find((h) => h.id === id);
+    if (!found) return;
+    if (pdfStudioProOnly && !isProActive) {
+      onNotify(
+        'info',
+        'High-Quality Vector A4 PDF Download sirf Pro Plan users ke liye hai. Go Pro dabakar plan active karein.'
+      );
+      onOpenPlans();
+      return;
+    }
+    const itemUsesProTheme = Boolean(
+      found.doc.customBgImageUrl ||
+        found.doc.themePresetId === 'custom-brand' ||
+        THEME_PRESETS.find((t) => t.id === found.doc.themePresetId)?.tier === 'pro'
+    );
+    const effectiveDoc: PdfDocumentData =
+      !isProActive && itemUsesProTheme
+        ? {
+            ...found.doc,
+            themePresetId: 'clean-paper',
+            colorTheme: 'indigo',
+            customBgImageUrl: '',
+          }
+        : found.doc;
+
+    setDownloadingHistoryId(id);
+    try {
+      const blob = await generatePdfStudioBlob({
+        doc: effectiveDoc,
+        appConfig,
+        isProActive,
+        userId: user?.uid,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const slug =
+        (effectiveDoc.docTitle || 'study-pdf')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') || 'study-pdf';
+      a.download = `${slug}-hq.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      onTrackExport();
+      if (!isProActive) {
+        const pdfLimit = Math.max(1, Math.min(50, Math.round(Number(appConfig.freePdfDailyPageLimit) || 3)));
+        const left = getRemainingFreePdfPagesToday(user?.uid, pdfLimit);
+        onNotify(
+          'success',
+          `A4 PDF History se download ho gayi! (Aaj ${left}/${pdfLimit} Free PDF page bache hain)`
+        );
+      } else {
+        onNotify('success', 'A4 PDF History se download ho gayi!');
+      }
+    } catch (err) {
+      if (err instanceof FreePdfLimitError) {
+        onNotify('info', err.message);
+        onOpenPlans();
+      } else {
+        onNotify('error', (err as Error).message || 'PDF generate karne me problem aayi.');
+      }
+    } finally {
+      setDownloadingHistoryId(null);
+    }
+  };
+
+  const handleDeleteHistoryItem = async (id: string) => {
+    const updated = await removeStudioHistoryEntry('pdf', id);
+    setPdfHistory(updated);
+    if (activeHistoryId === id) setActiveHistoryId(null);
+    onNotify('info', 'History entry delete ho gayi.');
   };
 
   const handleDownloadPdf = async () => {
@@ -1096,6 +1256,18 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setShowPdfHistory((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              showPdfHistory
+                ? 'bg-indigo-600 text-white border-indigo-600'
+                : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-indigo-500'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            History ({pdfHistory.length})
+          </button>
+          <button
+            type="button"
             onClick={() => {
               previewPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
             }}
@@ -1126,6 +1298,34 @@ export const PdfStudio: React.FC<PdfStudioProps> = ({
           )}
         </div>
       </div>
+
+      {showPdfHistory && (
+        <StudioHistoryPanel
+          title="Saved PDF Studio History"
+          subtitle="Website band hone ya naya PDF banane par bhi aapka purana document yahan surakshit rehta hai — kabhi bhi Dekhein / Load karein ya PDF download karein."
+          items={pdfHistory.map((item) => ({
+            id: item.id,
+            title: item.title,
+            metaLine: `${item.subtitle} · ${item.blockCount} Blocks`,
+            source: item.source,
+            updatedAt: item.updatedAt,
+            isActive: activeHistoryId === item.id,
+          }))}
+          emptyText="Abhi tak PDF Studio me koi history save nahi hai. Naya PDF generate karein, scan karein, download karein ya 'Save Current' par click karein."
+          canSaveCurrent={doc.blocks.length > 0}
+          onSaveCurrent={() => {
+            void recordPdfHistorySnapshot(doc, 'Manual Save').then(() => {
+              onNotify('success', 'Current PDF Document History me save ho gaya!');
+            });
+          }}
+          onClose={() => setShowPdfHistory(false)}
+          onLoadItem={handleLoadHistoryItem}
+          onDownloadItem={(id) => void handleDownloadHistoryPdf(id)}
+          downloadLabel="Download PDF"
+          downloadingId={downloadingHistoryId}
+          onDeleteItem={(id) => void handleDeleteHistoryItem(id)}
+        />
+      )}
 
       {/* Main Two-Column PDF Studio Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">

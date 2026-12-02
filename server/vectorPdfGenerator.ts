@@ -123,19 +123,18 @@ interface PdfKitFontWrapper {
   };
 }
 
-const FONT_PATHS: Record<FontKey, string> = {
-  sans: resolveFontPath('NotoSans-Regular.ttf'),
-  sansBold: resolveFontPath('NotoSans-Bold.ttf'),
-  deva: resolveFontPath('NotoSansDevanagari-Regular.ttf'),
-  devaBold: resolveFontPath('NotoSansDevanagari-Bold.ttf'),
-  math: resolveFontPath('NotoSansMath-Regular.ttf'),
-  urdu: resolveFontPath('NotoNastaliqUrdu-Regular.ttf', 'NotoSansArabic-Regular.ttf'),
-  urduBold: resolveFontPath('NotoNastaliqUrdu-Bold.ttf', 'NotoSansArabic-Bold.ttf'),
+const FONT_FALLBACKS: Record<FontKey, string[]> = {
+  sans: ['NotoSans-Regular.ttf', 'NotoSansDevanagari-Regular.ttf'],
+  sansBold: ['NotoSans-Bold.ttf', 'NotoSans-Regular.ttf', 'NotoSansDevanagari-Bold.ttf'],
+  deva: ['NotoSansDevanagari-Regular.ttf', 'NotoSans-Regular.ttf'],
+  devaBold: ['NotoSansDevanagari-Bold.ttf', 'NotoSansDevanagari-Regular.ttf', 'NotoSans-Bold.ttf', 'NotoSans-Regular.ttf'],
+  math: ['NotoSansMath-Regular.ttf', 'NotoSans-Regular.ttf'],
+  urdu: ['NotoNastaliqUrdu-Regular.ttf', 'NotoSansArabic-Regular.ttf', 'NotoSans-Regular.ttf'],
+  urduBold: ['NotoNastaliqUrdu-Bold.ttf', 'NotoSansArabic-Bold.ttf', 'NotoNastaliqUrdu-Regular.ttf', 'NotoSansArabic-Regular.ttf', 'NotoSans-Bold.ttf', 'NotoSans-Regular.ttf'],
 };
 
-function resolveFontPath(fileName: string, fallbackFileName?: string): string {
-  const names = fallbackFileName ? [fileName, fallbackFileName] : [fileName];
-  for (const name of names) {
+function resolveFontPath(candidatesList: string[]): string | null {
+  for (const name of candidatesList) {
     const candidates = [
       path.join(process.cwd(), 'assets', 'fonts', name),
       path.join('/usr/share/fonts/truetype/noto', name),
@@ -144,8 +143,18 @@ function resolveFontPath(fileName: string, fallbackFileName?: string): string {
       if (fs.existsSync(p)) return p;
     }
   }
-  return path.join('/usr/share/fonts/truetype/noto', fileName);
+  return null;
 }
+
+const FONT_PATHS: Record<FontKey, string | null> = {
+  sans: resolveFontPath(FONT_FALLBACKS.sans),
+  sansBold: resolveFontPath(FONT_FALLBACKS.sansBold),
+  deva: resolveFontPath(FONT_FALLBACKS.deva),
+  devaBold: resolveFontPath(FONT_FALLBACKS.devaBold),
+  math: resolveFontPath(FONT_FALLBACKS.math),
+  urdu: resolveFontPath(FONT_FALLBACKS.urdu),
+  urduBold: resolveFontPath(FONT_FALLBACKS.urduBold),
+};
 
 function safeHex(val: string | undefined, fallback: string): string {
   return typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val.trim()) ? val.trim() : fallback;
@@ -823,10 +832,31 @@ export async function buildVectorPdfResult(params: {
   pdfDoc.on('data', (c: Buffer) => chunks.push(c));
 
   const fonts = {} as Record<FontKey, PdfKitFontWrapper>;
+  let defaultFontWrapper: PdfKitFontWrapper | null = null;
   (Object.keys(FONT_PATHS) as FontKey[]).forEach((k) => {
-    pdfDoc.registerFont(k, FONT_PATHS[k]);
-    pdfDoc.font(k);
-    fonts[k] = (pdfDoc as unknown as { _font: PdfKitFontWrapper })._font;
+    const fp = FONT_PATHS[k];
+    if (fp && fs.existsSync(fp)) {
+      try {
+        pdfDoc.registerFont(k, fp);
+        pdfDoc.font(k);
+        fonts[k] = (pdfDoc as unknown as { _font: PdfKitFontWrapper })._font;
+        if (!defaultFontWrapper) defaultFontWrapper = fonts[k];
+        return;
+      } catch {
+        // Fallback below if individual font file is unreadable
+      }
+    }
+    const fallbackRef = fonts.sans || defaultFontWrapper;
+    if (fallbackRef) {
+      fonts[k] = fallbackRef;
+      const fallbackPath = FONT_PATHS.sans || Object.values(FONT_PATHS).find(Boolean);
+      if (fallbackPath && fs.existsSync(fallbackPath)) {
+        pdfDoc.registerFont(k, fallbackPath);
+      }
+    } else {
+      pdfDoc.font('Helvetica');
+      fonts[k] = (pdfDoc as unknown as { _font: PdfKitFontWrapper })._font;
+    }
   });
 
   const batchText = (pdfData.batchOrClass || '').trim();
@@ -1124,7 +1154,8 @@ export async function buildVectorPdfResult(params: {
           typo.smallLine,
           palette.muted,
           'center',
-          targetW - 16
+          targetW - 16,
+          fonts
         );
       }
 
@@ -1681,7 +1712,7 @@ export async function buildVectorPdfResult(params: {
     pdfDoc.restore();
 
     const titleRuns = segmentRuns('Answer Key (उत्तर कुंजी)', true, fonts);
-    drawMixedLine(pdfDoc, titleRuns, marginX + 12, cursorY + 10, 10.5, palette.accent);
+    drawMixedLine(pdfDoc, titleRuns, marginX + 12, cursorY + 10, 10.5, palette.accent, 'left', contentW - 24, fonts);
 
     const cellW = (contentW - 24) / perRow;
     answerKeyEntries.forEach((item, idx) => {
@@ -1694,7 +1725,10 @@ export async function buildVectorPdfResult(params: {
         marginX + 12 + col * cellW,
         cursorY + 32 + row * 18,
         9.2,
-        palette.text
+        palette.text,
+        'left',
+        cellW - 4,
+        fonts
       );
     });
   }
@@ -1716,7 +1750,8 @@ export async function buildVectorPdfResult(params: {
       8.5,
       palette.muted,
       'right',
-      contentW
+      contentW,
+      fonts
     );
 
     if (!isProActive) {
@@ -1724,7 +1759,7 @@ export async function buildVectorPdfResult(params: {
       pdfDoc.opacity(0.08);
       pdfDoc.rotate(-30, { origin: [pageW / 2, pageH / 2] });
       const wmRuns = segmentRuns(wmText, true, fonts);
-      drawMixedLine(pdfDoc, wmRuns, 0, pageH / 2 - 20, 42, palette.accent, 'center', pageW);
+      drawMixedLine(pdfDoc, wmRuns, 0, pageH / 2 - 20, 42, palette.accent, 'center', pageW, fonts);
       pdfDoc.restore();
 
       if (wmLogoBuf) {

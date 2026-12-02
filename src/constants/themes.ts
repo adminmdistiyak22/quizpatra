@@ -112,6 +112,7 @@ export const DEFAULT_APP_CONFIG: AppConfig = {
   vviStudioEnabled: true,
   aiPhotoProOnly: false,
   aiPhotoFreeDailyLimit: 5,
+  freePdfDailyPageLimit: 3,
   notesPdfProOnly: false,
   pdfStudioProOnly: false,
   vviProRequired: true,

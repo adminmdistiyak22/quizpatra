@@ -31,6 +31,7 @@ export interface ServerAppConfig {
   aiPhotoScanEnabled: boolean;
   aiPhotoProOnly: boolean;
   aiPhotoFreeDailyLimit: number;
+  freePdfDailyPageLimit: number;
   vviStudioEnabled: boolean;
   vviProRequired: boolean;
 }
@@ -79,31 +80,43 @@ function decodeBase64Url(input: string): Buffer {
   return Buffer.from(normalized + '='.repeat(padLen), 'base64');
 }
 
-async function getGoogleSecureTokenCerts(): Promise<Record<string, string>> {
+async function getGoogleSecureTokenCerts(forceRefresh = false): Promise<Record<string, string>> {
   const now = Date.now();
-  if (cachedCerts && now < cachedCerts.expiresAtMs) {
+  if (!forceRefresh && cachedCerts && now < cachedCerts.expiresAtMs) {
     return cachedCerts.certs;
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4500);
-  try {
-    const resp = await fetch(GOOGLE_CERTS_URL, { signal: controller.signal });
-    if (!resp.ok) {
-      throw new Error(`Cert fetch failed: ${resp.status}`);
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const resp = await fetch(GOOGLE_CERTS_URL, { signal: controller.signal });
+      if (!resp.ok) {
+        throw new Error(`Cert fetch failed: ${resp.status}`);
+      }
+      const cacheControl = resp.headers.get('cache-control') || '';
+      const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+      const maxAgeSec = maxAgeMatch ? Math.min(86400, Math.max(60, Number(maxAgeMatch[1]))) : 3600;
+      const certs = (await resp.json()) as Record<string, string>;
+      cachedCerts = {
+        certs,
+        expiresAtMs: Date.now() + maxAgeSec * 1000,
+      };
+      return certs;
+    } catch (err) {
+      lastError = err;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    } finally {
+      clearTimeout(timer);
     }
-    const cacheControl = resp.headers.get('cache-control') || '';
-    const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-    const maxAgeSec = maxAgeMatch ? Math.min(86400, Math.max(60, Number(maxAgeMatch[1]))) : 3600;
-    const certs = (await resp.json()) as Record<string, string>;
-    cachedCerts = {
-      certs,
-      expiresAtMs: now + maxAgeSec * 1000,
-    };
-    return certs;
-  } finally {
-    clearTimeout(timer);
   }
+  if (cachedCerts?.certs) {
+    return cachedCerts.certs;
+  }
+  throw lastError;
 }
 
 export function extractBearerToken(authHeader?: string): string | null {
@@ -132,9 +145,14 @@ export async function verifyFirebaseIdToken(
       return null;
     }
 
-    const certs = await getGoogleSecureTokenCerts();
-    const certPem = certs[header.kid];
-    if (!certPem) return null;
+    let certs = await getGoogleSecureTokenCerts(false);
+    let certPem = certs[header.kid];
+    if (!certPem) {
+      // Key may have rotated while cachedCerts was still warm
+      certs = await getGoogleSecureTokenCerts(true);
+      certPem = certs[header.kid];
+      if (!certPem) return null;
+    }
 
     const verifier = crypto.createVerify('RSA-SHA256');
     verifier.update(`${headerB64}.${payloadB64}`);
@@ -228,6 +246,7 @@ export async function fetchServerAppConfig(forceRefresh = false): Promise<Server
     aiPhotoScanEnabled: true,
     aiPhotoProOnly: false,
     aiPhotoFreeDailyLimit: 5,
+    freePdfDailyPageLimit: 3,
     vviStudioEnabled: true,
     vviProRequired: true,
   };
@@ -244,9 +263,8 @@ export async function fetchServerAppConfig(forceRefresh = false): Promise<Server
       apiKey
     )}`;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
-    const resp = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
+    const timer = setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch(url, { signal: controller.signal }).finally(() => clearTimeout(timer));
 
     if (!resp.ok) {
       return fallback;
@@ -267,6 +285,10 @@ export async function fetchServerAppConfig(forceRefresh = false): Promise<Server
       aiPhotoFreeDailyLimit: Math.max(
         1,
         Math.min(100, Math.round(parseFsNumber(fields.aiPhotoFreeDailyLimit, 5)))
+      ),
+      freePdfDailyPageLimit: Math.max(
+        1,
+        Math.min(50, Math.round(parseFsNumber(fields.freePdfDailyPageLimit, 3)))
       ),
       vviStudioEnabled: parseFsBool(fields.vviStudioEnabled, true),
       vviProRequired: parseFsBool(fields.vviProRequired, true),
@@ -296,52 +318,69 @@ export async function fetchUserEntitlementServer(
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
     projectId
   )}/databases/${encodeURIComponent(firestoreDatabaseId)}/documents/users/${encodeURIComponent(uid)}`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3500);
-  try {
-    const resp = await fetch(url, {
-      headers: { Authorization: `Bearer ${idToken}` },
-      signal: controller.signal,
-    });
-    if (resp.status === 404) {
-      return {
-        exists: false,
-        planId: 'free',
-        planExpiryMs: 0,
-        isProActive: false,
-        vviCredits: 0,
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    try {
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${idToken}` },
+        signal: controller.signal,
+      });
+      if (resp.status === 404) {
+        return {
+          exists: false,
+          planId: 'free',
+          planExpiryMs: 0,
+          isProActive: false,
+          vviCredits: 0,
+        };
+      }
+      if (!resp.ok) {
+        const err = new Error(`Firestore user lookup failed (${resp.status})`);
+        if (resp.status >= 500 && attempt === 0) {
+          lastError = err;
+          await new Promise((r) => setTimeout(r, 350));
+          continue;
+        }
+        throw err;
+      }
+      const json = (await resp.json()) as {
+        fields?: Record<string, FirestoreValue>;
+        updateTime?: string;
       };
+      const fields = json.fields || {};
+      const planId = parseFsString(fields.planId, 'free');
+      const planExpiryMs = parseFsNumber(fields.planExpiryMs, 0);
+      const vviCredits = Math.max(0, Math.floor(parseFsNumber(fields.vviCredits, 0)));
+      const isProActive = Boolean(
+        planId &&
+          planId !== 'free' &&
+          planId !== 'vvi1' &&
+          planId !== 'vvi6' &&
+          Number.isFinite(planExpiryMs) &&
+          planExpiryMs > Date.now()
+      );
+      return {
+        exists: true,
+        planId,
+        planExpiryMs,
+        isProActive,
+        vviCredits,
+        updateTime: json.updateTime,
+      };
+    } catch (err) {
+      lastError = err;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+    } finally {
+      clearTimeout(timer);
     }
-    if (!resp.ok) {
-      throw new Error(`Firestore user lookup failed (${resp.status})`);
-    }
-    const json = (await resp.json()) as {
-      fields?: Record<string, FirestoreValue>;
-      updateTime?: string;
-    };
-    const fields = json.fields || {};
-    const planId = parseFsString(fields.planId, 'free');
-    const planExpiryMs = parseFsNumber(fields.planExpiryMs, 0);
-    const vviCredits = Math.max(0, Math.floor(parseFsNumber(fields.vviCredits, 0)));
-    const isProActive = Boolean(
-      planId &&
-        planId !== 'free' &&
-        planId !== 'vvi1' &&
-        planId !== 'vvi6' &&
-        Number.isFinite(planExpiryMs) &&
-        planExpiryMs > Date.now()
-    );
-    return {
-      exists: true,
-      planId,
-      planExpiryMs,
-      isProActive,
-      vviCredits,
-      updateTime: json.updateTime,
-    };
-  } finally {
-    clearTimeout(timer);
   }
+  throw lastError;
 }
 
 export async function hasUserVviHistoryServer(uid: string, idToken: string): Promise<boolean> {
@@ -354,7 +393,7 @@ export async function hasUserVviHistoryServer(uid: string, idToken: string): Pro
     uid
   )}/vviHistory?pageSize=1`;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
+  const timer = setTimeout(() => controller.abort(), 5500);
   try {
     const resp = await fetch(url, {
       headers: { Authorization: `Bearer ${idToken}` },
@@ -485,16 +524,14 @@ export async function commitVviHistoryAndConsumeCreditServer(params: {
   };
 
   const commitUrl = `https://firestore.googleapis.com/v1/${docBase}:commit`;
-  const commitBody = {
+  const buildCommitBody = (credits: number, updateTime?: string) => ({
     writes: [
       {
-        currentDocument: params.userUpdateTime
-          ? { updateTime: params.userUpdateTime }
-          : { exists: true },
+        currentDocument: updateTime ? { updateTime } : { exists: true },
         update: {
           name: userDocName,
           fields: {
-            vviCredits: { integerValue: String(params.currentCredits - 1) },
+            vviCredits: { integerValue: String(credits - 1) },
           },
         },
         updateMask: {
@@ -531,26 +568,46 @@ export async function commitVviHistoryAndConsumeCreditServer(params: {
         ],
       },
     ],
-  };
+  });
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  try {
-    const resp = await fetch(commitUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${params.idToken}`,
-      },
-      body: JSON.stringify(commitBody),
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
+  let activeCredits = params.currentCredits;
+  let activeUpdateTime = params.userUpdateTime;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${params.idToken}`,
+        },
+        body: JSON.stringify(buildCommitBody(activeCredits, activeUpdateTime)),
+        signal: controller.signal,
+      });
+      if (resp.ok) {
+        break;
+      }
       const errText = await resp.text().catch(() => '');
+      // Retry once with fresh user entitlement on optimistic-lock conflict (409/412)
+      if ((resp.status === 409 || resp.status === 412) && attempt === 0) {
+        const fresh = await fetchUserEntitlementServer(params.uid, params.idToken);
+        if (!fresh.exists || fresh.vviCredits < 1) {
+          throw new Error('Insufficient VVI credits');
+        }
+        activeCredits = fresh.vviCredits;
+        activeUpdateTime = fresh.updateTime;
+        continue;
+      }
+      if (resp.status >= 500 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
       throw new Error(`Firestore credit commit failed (${resp.status}): ${errText.slice(0, 180)}`);
+    } finally {
+      clearTimeout(timer);
     }
-  } finally {
-    clearTimeout(timer);
   }
 
   return {

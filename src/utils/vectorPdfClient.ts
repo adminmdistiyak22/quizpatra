@@ -102,7 +102,7 @@ async function normalizeImageForVectorPdf(url?: string): Promise<string | undefi
         normalizedImgCache.set(trimmed, dataUrl);
         finish(dataUrl);
       } catch {
-        finish(trimmed);
+        finish(trimmed.startsWith('http://') || trimmed.startsWith('https://') ? trimmed : undefined);
       }
     };
     img.onerror = () => finish(undefined);
@@ -391,12 +391,16 @@ export async function generateVectorPDF(params: {
   userId?: string | null;
 }): Promise<Blob> {
   const enforceLimit = Boolean(params.enforceFreePageLimit) && !params.isProActive;
+  const dailyPdfLimit = Math.max(
+    1,
+    Math.min(50, Math.round(Number(params.appConfig.freePdfDailyPageLimit) || FREE_PDF_DAILY_PAGE_LIMIT))
+  );
   let maxAllowedPages: number | undefined;
   if (enforceLimit) {
-    const remaining = getRemainingFreePdfPagesToday(params.userId);
+    const remaining = getRemainingFreePdfPagesToday(params.userId, dailyPdfLimit);
     if (remaining <= 0) {
       throw new FreePdfLimitError(
-        `Aaj ke ${FREE_PDF_DAILY_PAGE_LIMIT}/${FREE_PDF_DAILY_PAGE_LIMIT} Free PDF pages poore ho gaye hain. Kal dobara ${FREE_PDF_DAILY_PAGE_LIMIT} pages milenge ya unlimited PDF pages ke liye Pro Plan lein.`,
+        `Aaj ke ${dailyPdfLimit}/${dailyPdfLimit} Free PDF pages poore ho gaye hain. Kal dobara ${dailyPdfLimit} pages milenge ya unlimited PDF pages ke liye Pro Plan lein.`,
         0,
         0
       );
@@ -429,12 +433,28 @@ export async function generateVectorPDF(params: {
     );
 
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 30000);
-  try {
+  const timer = window.setTimeout(() => controller.abort(), 60000);
+  const requestBody = JSON.stringify({
+    doc: {
+      ...params.doc,
+      customPalette: resolvedPalette,
+      logoUrl: normalizedLogo || '',
+      customBgImageUrl: normalizedCustomBg || '',
+      blocks: normalizedBlocks,
+    },
+    appConfig: {
+      watermarkText: params.appConfig.watermarkText || '',
+      watermarkLogoUrl: normalizedWmLogo || '',
+    },
+    isProActive: params.isProActive,
+    ...(typeof maxAllowedPages === 'number' ? { maxAllowedPages } : {}),
+  });
+
+  const buildPdfHeaders = async (forceRefresh = false): Promise<Record<string, string>> => {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (auth?.currentUser) {
       try {
-        const idToken = await auth.currentUser.getIdToken();
+        const idToken = await auth.currentUser.getIdToken(forceRefresh);
         if (idToken) {
           headers.Authorization = `Bearer ${idToken}`;
         }
@@ -442,26 +462,26 @@ export async function generateVectorPDF(params: {
         // Proceed as guest
       }
     }
-    const res = await fetch('/api/export-pdf', {
+    return headers;
+  };
+
+  try {
+    let headers = await buildPdfHeaders(false);
+    let res = await fetch('/api/export-pdf', {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        doc: {
-          ...params.doc,
-          customPalette: resolvedPalette,
-          logoUrl: normalizedLogo || '',
-          customBgImageUrl: normalizedCustomBg || '',
-          blocks: normalizedBlocks,
-        },
-        appConfig: {
-          watermarkText: params.appConfig.watermarkText || '',
-          watermarkLogoUrl: normalizedWmLogo || '',
-        },
-        isProActive: params.isProActive,
-        ...(typeof maxAllowedPages === 'number' ? { maxAllowedPages } : {}),
-      }),
+      body: requestBody,
       signal: controller.signal,
     });
+    if (res.status === 401 && auth?.currentUser) {
+      headers = await buildPdfHeaders(true);
+      res = await fetch('/api/export-pdf', {
+        method: 'POST',
+        headers,
+        body: requestBody,
+        signal: controller.signal,
+      });
+    }
 
     if (!res.ok) {
       const ctypeErr = (res.headers.get('content-type') || '').toLowerCase();
@@ -475,12 +495,17 @@ export async function generateVectorPDF(params: {
         if (errJson.code === 'FREE_PDF_PAGE_LIMIT') {
           throw new FreePdfLimitError(
             errJson.error ||
-              `Free Plan me daily sirf ${FREE_PDF_DAILY_PAGE_LIMIT} PDF pages hi free hain. Unlimited pages ke liye Pro Plan lein.`,
+              `Free Plan me daily sirf ${dailyPdfLimit} PDF pages hi free hain. Unlimited pages ke liye Pro Plan lein.`,
             Number(errJson.pageCount || 0),
             Number(errJson.maxAllowedPages ?? maxAllowedPages ?? 0)
           );
         }
         throw new Error(errJson.error || `Vector PDF export failed (${res.status})`);
+      }
+      if (res.status === 502 || res.status === 503 || res.status === 504) {
+        throw new Error(
+          'Backend server abhi start/wake-up ho raha hai. 20 second ruk kar dubara download karein.'
+        );
       }
       const errText = await res.text().catch(() => '');
       throw new Error(errText || `Vector PDF export failed (${res.status})`);
@@ -491,6 +516,9 @@ export async function generateVectorPDF(params: {
     }
 
     const blob = await res.blob();
+    if (!blob || blob.size < 100) {
+      throw new Error('Generated PDF empty nikla. Kripya dubara try karein.');
+    }
     if (enforceLimit) {
       const pageCountHeader = Number(res.headers.get('X-PDF-Page-Count'));
       const exportedPages =
@@ -498,6 +526,11 @@ export async function generateVectorPDF(params: {
       addUsedFreePdfPagesToday(exportedPages, params.userId);
     }
     return blob;
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') {
+      throw new Error('PDF export me zyada samay lag gaya. Kripya dubara try karein.');
+    }
+    throw err;
   } finally {
     window.clearTimeout(timer);
   }

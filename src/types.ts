@@ -115,6 +115,7 @@ export interface AppConfig {
   vviStudioEnabled?: boolean;
   aiPhotoProOnly?: boolean;
   aiPhotoFreeDailyLimit?: number;
+  freePdfDailyPageLimit?: number;
   notesPdfProOnly?: boolean;
   pdfStudioProOnly?: boolean;
   vviProRequired?: boolean;

@@ -184,6 +184,10 @@ export async function loadImageSafe(src?: string, timeoutMs = 4500): Promise<HTM
       img.crossOrigin = 'anonymous';
     }
     img.onload = () => {
+      if (!img.naturalWidth || !img.naturalHeight) {
+        finish(null);
+        return;
+      }
       imageCache.set(src, img);
       finish(img);
     };
@@ -986,6 +990,12 @@ export async function exportQuizVideoBlob(params: {
     await audio.resume();
   }
 
+  if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+    audio?.close();
+    canvas.remove();
+    throw new Error('Aapka browser video recording support nahi karta. Chrome ya Edge browser use karein.');
+  }
+
   const videoStream = canvas.captureStream(30);
   const videoTracks = videoStream.getVideoTracks();
   const primaryVideoTrack = videoTracks[0] as
@@ -1013,9 +1023,14 @@ export async function exportQuizVideoBlob(params: {
   const selectedMime =
     mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
 
-  const recorder = selectedMime
-    ? new MediaRecorder(combinedStream, { mimeType: selectedMime, videoBitsPerSecond: 3500000 })
-    : new MediaRecorder(combinedStream);
+  let recorder: MediaRecorder;
+  try {
+    recorder = selectedMime
+      ? new MediaRecorder(combinedStream, { mimeType: selectedMime, videoBitsPerSecond: 3500000 })
+      : new MediaRecorder(combinedStream);
+  } catch {
+    recorder = new MediaRecorder(combinedStream);
+  }
 
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (e) => {
@@ -1029,12 +1044,13 @@ export async function exportQuizVideoBlob(params: {
       const finalType = recorder.mimeType || selectedMime || 'video/webm';
       resolve(new Blob(chunks, { type: finalType }));
     };
-    recorder.onerror = (e) => {
+    recorder.onerror = () => {
       audio?.close();
       videoTracks.forEach((t) => t.stop());
-      reject(e);
+      reject(new Error('Video recording error aaya. Dobara try karein.'));
     };
   });
+  stopPromise.catch(() => undefined);
 
   try {
     recorder.start(200);
@@ -1205,6 +1221,9 @@ export async function exportQuizVideoBlob(params: {
       recorder.stop();
     }
     const blob = await stopPromise;
+    if (!blob || blob.size === 0) {
+      throw new Error('Video empty record hua. Kripya dubara Export karein.');
+    }
     const actualMime = blob.type || 'video/webm';
     const extension = actualMime.includes('mp4') ? 'mp4' : 'webm';
     onProgress({
@@ -1216,6 +1235,13 @@ export async function exportQuizVideoBlob(params: {
 
     return { blob, mimeType: actualMime, extension };
   } finally {
+    try {
+      if (recorder.state !== 'inactive') recorder.stop();
+    } catch {
+      // Ignore cleanup stop errors
+    }
+    audio?.close();
+    videoTracks.forEach((t) => t.stop());
     canvas.remove();
   }
 }

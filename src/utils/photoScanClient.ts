@@ -61,8 +61,12 @@ export function getUsedFreePdfPagesToday(uid?: string | null): number {
   }
 }
 
-export function getRemainingFreePdfPagesToday(uid?: string | null): number {
-  return Math.max(0, FREE_PDF_DAILY_PAGE_LIMIT - getUsedFreePdfPagesToday(uid));
+export function getRemainingFreePdfPagesToday(
+  uid?: string | null,
+  dailyLimit: number = FREE_PDF_DAILY_PAGE_LIMIT
+): number {
+  const safeLimit = Math.max(1, Math.min(50, Math.round(Number(dailyLimit) || FREE_PDF_DAILY_PAGE_LIMIT)));
+  return Math.max(0, safeLimit - getUsedFreePdfPagesToday(uid));
 }
 
 export function addUsedFreePdfPagesToday(pages: number, uid?: string | null): number {
@@ -77,7 +81,22 @@ export function addUsedFreePdfPagesToday(pages: number, uid?: string | null): nu
   return next;
 }
 
-const DEFAULT_AI_TIMEOUT_MS = 65000;
+const DEFAULT_AI_TIMEOUT_MS = 95000;
+
+async function buildAuthHeaders(forceRefreshToken = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (auth?.currentUser) {
+    try {
+      const idToken = await auth.currentUser.getIdToken(forceRefreshToken);
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
+    } catch {
+      // Proceed without token for guest trial
+    }
+  }
+  return headers;
+}
 
 async function fetchJsonWithTimeout<T>(
   url: string,
@@ -87,23 +106,22 @@ async function fetchJsonWithTimeout<T>(
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (auth?.currentUser) {
-      try {
-        const idToken = await auth.currentUser.getIdToken();
-        if (idToken) {
-          headers.Authorization = `Bearer ${idToken}`;
-        }
-      } catch {
-        // Proceed without token for guest trial
-      }
-    }
-    const res = await fetch(url, {
+    let headers = await buildAuthHeaders(false);
+    let res = await fetch(url, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
+    if (res.status === 401 && auth?.currentUser) {
+      headers = await buildAuthHeaders(true);
+      res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    }
     const ctype = (res.headers.get('content-type') || '').toLowerCase();
     if (!ctype.includes('application/json')) {
       if (res.status === 502 || res.status === 503 || res.status === 504) {
@@ -135,6 +153,10 @@ export async function compressImageForAi(file: File, maxDim = 1500): Promise<Com
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file selected.'));
       img.onload = () => {
+        if (!img.naturalWidth || !img.naturalHeight) {
+          reject(new Error('Invalid or empty image dimensions.'));
+          return;
+        }
         const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
@@ -158,6 +180,10 @@ export async function compressImageForAi(file: File, maxDim = 1500): Promise<Com
         }
         const commaIdx = dataUrl.indexOf(',');
         const base64 = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+        if (!base64 || base64.length < 32) {
+          reject(new Error('Photo process karne me problem aayi.'));
+          return;
+        }
 
         // Generate high-res copy for crisp 300-DPI raw photo PDF insertion
         let rawPreviewUrl = dataUrl;

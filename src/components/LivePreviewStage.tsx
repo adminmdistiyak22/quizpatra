@@ -49,6 +49,7 @@ interface LivePreviewStageProps {
   userId?: string | null;
   onOpenPlans: () => void;
   onTrackExport: () => void;
+  onRecordHistory?: (sourceLabel: string) => void;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
@@ -63,6 +64,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
   userId,
   onOpenPlans,
   onTrackExport,
+  onRecordHistory,
   onNotify,
 }) => {
   const activeQ = questions[activeIndex] || questions[0];
@@ -812,6 +814,11 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
     const inkC = inkCanvasRef.current;
     if (!slideC || !inkC) return;
 
+    if (typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
+      onNotify('error', 'Aapka browser Live Recording support nahi karta. Chrome ya Edge try karein.');
+      return;
+    }
+
     const comp = document.createElement('canvas');
     comp.width = slideC.width;
     comp.height = slideC.height;
@@ -821,7 +828,12 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
     comp.style.opacity = '0.01';
     comp.style.pointerEvents = 'none';
     document.body.appendChild(comp);
-    const compCtx = comp.getContext('2d')!;
+    const compCtx = comp.getContext('2d');
+    if (!compCtx) {
+      comp.remove();
+      onNotify('error', 'Live canvas initialize nahi ho paya.');
+      return;
+    }
 
     const drawLoop = () => {
       compCtx.clearRect(0, 0, comp.width, comp.height);
@@ -844,29 +856,64 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
     }
 
     const stream = new MediaStream(tracks);
-    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
-      ? 'video/webm;codecs=vp8,opus'
-      : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
-      ? 'video/webm;codecs=vp8'
-      : 'video/webm';
-    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 3500000 });
+    const mimeCandidates = [
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=vp8',
+      'video/webm',
+      'video/mp4',
+    ];
+    const selectedMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    let rec: MediaRecorder;
+    try {
+      rec = selectedMime
+        ? new MediaRecorder(stream, { mimeType: selectedMime, videoBitsPerSecond: 3500000 })
+        : new MediaRecorder(stream);
+    } catch {
+      try {
+        rec = new MediaRecorder(stream);
+      } catch {
+        if (liveAnimRef.current) cancelAnimationFrame(liveAnimRef.current);
+        micStream?.getTracks().forEach((t) => t.stop());
+        videoStream.getVideoTracks().forEach((t) => t.stop());
+        comp.remove();
+        onNotify('error', 'Video recorder start nahi ho paya.');
+        return;
+      }
+    }
     const chunks: BlobPart[] = [];
     rec.ondataavailable = (ev) => {
       if (ev.data.size > 0) chunks.push(ev.data);
+    };
+    rec.onerror = () => {
+      if (liveAnimRef.current) cancelAnimationFrame(liveAnimRef.current);
+      micStream?.getTracks().forEach((t) => t.stop());
+      videoStream.getVideoTracks().forEach((t) => t.stop());
+      comp.remove();
+      setLiveRecording(false);
+      onNotify('error', 'Live recording me error aaya. Dobara try karein.');
     };
     rec.onstop = () => {
       if (liveAnimRef.current) cancelAnimationFrame(liveAnimRef.current);
       micStream?.getTracks().forEach((t) => t.stop());
       videoStream.getVideoTracks().forEach((t) => t.stop());
       comp.remove();
-      const blob = new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+      const finalMime = rec.mimeType || selectedMime || 'video/webm';
+      const blob = new Blob(chunks, { type: finalMime });
+      if (!blob.size) {
+        onNotify('error', 'Live recording empty rahi. Thodi der record karke dubara save karein.');
+        return;
+      }
+      const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${(settings.quizTitle || 'live-class').replace(/[^a-zA-Z0-9_-]+/g, '-')}.webm`;
+      a.download = `${(settings.quizTitle || 'live-class').replace(/[^a-zA-Z0-9_-]+/g, '-')}.${ext}`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
       onTrackExport();
+      onRecordHistory?.('Live Class');
       onNotify('success', 'Live Teaching Class video download ho gaya!');
     };
 
@@ -885,6 +932,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
   };
 
   const triggerAutoVideoExport = async () => {
+    if (exportingVideo) return;
     if (questions.length === 0) {
       onNotify('info', 'Pehle kam se kam 1 question add karein.');
       return;
@@ -916,10 +964,11 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
       setExportedVideoUrl(url);
       setExportedVideoExt(extension);
       onTrackExport();
+      onRecordHistory?.('Video Export');
       onNotify('success', 'Quiz Video taiyar hai! Download par click karein.');
     } catch (err) {
       if ((err as Error).message !== 'Video export cancelled') {
-        onNotify('error', 'Video export karne me problem aayi.');
+        onNotify('error', (err as Error).message || 'Video export karne me problem aayi.');
       }
     } finally {
       setExportingVideo(false);
@@ -927,6 +976,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
   };
 
   const handleDownloadPdf = async (mode: 'practice' | 'solved') => {
+    if (exportingPdf) return;
     if (questions.length === 0) {
       onNotify('info', 'Pehle kam se kam 1 question add karein.');
       return;
@@ -946,16 +996,20 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
       a.href = url;
       const slug = (settings.quizTitle || 'quizpatra').toLowerCase().replace(/[^a-z0-9]+/g, '-');
       a.download = `${slug}-${mode}.pdf`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
       onTrackExport();
+      onRecordHistory?.('PDF Export');
       const baseSuccess =
         mode === 'practice'
           ? 'Practice Sheet PDF (with Answer Key) download ho gayi!'
           : 'Solved Notes PDF download ho gayi!';
       if (!isProActive) {
-        const left = getRemainingFreePdfPagesToday(userId);
-        onNotify('success', `${baseSuccess} (Aaj ${left}/3 Free PDF page bache hain)`);
+        const pdfLimit = Math.max(1, Math.min(50, Math.round(Number(appConfig.freePdfDailyPageLimit) || 3)));
+        const left = getRemainingFreePdfPagesToday(userId, pdfLimit);
+        onNotify('success', `${baseSuccess} (Aaj ${left}/${pdfLimit} Free PDF page bache hain)`);
       } else {
         onNotify('success', baseSuccess);
       }
@@ -964,7 +1018,7 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
         onNotify('info', err.message);
         onOpenPlans();
       } else {
-        onNotify('error', 'PDF banane me problem aayi.');
+        onNotify('error', (err as Error).message || 'PDF banane me problem aayi.');
       }
     } finally {
       setExportingPdf(false);
@@ -983,8 +1037,10 @@ export const LivePreviewStage: React.FC<LivePreviewStageProps> = ({
       const a = document.createElement('a');
       a.href = url;
       a.download = `quizpatra-cover-${settings.aspectRatio === '9:16' ? 'shorts' : 'youtube'}.png`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
       onTrackExport();
       onNotify('success', 'Cover Thumbnail PNG download ho gaya!');
     } catch {

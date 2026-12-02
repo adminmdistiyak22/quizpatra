@@ -358,6 +358,7 @@ export async function saveAppConfig(config: AppConfig): Promise<void> {
       vviStudioEnabled: config.vviStudioEnabled !== false,
       aiPhotoProOnly: Boolean(config.aiPhotoProOnly),
       aiPhotoFreeDailyLimit: Math.max(1, Math.min(100, Math.round(Number(config.aiPhotoFreeDailyLimit) || 5))),
+      freePdfDailyPageLimit: Math.max(1, Math.min(50, Math.round(Number(config.freePdfDailyPageLimit) || 3))),
       notesPdfProOnly: Boolean(config.notesPdfProOnly),
       pdfStudioProOnly: Boolean(config.pdfStudioProOnly),
       vviProRequired: config.vviProRequired !== false,

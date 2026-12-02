@@ -522,6 +522,11 @@ export async function exportNotesVideoBlob(params: {
     wmLogoImg
   );
 
+  if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
+    canvas.remove();
+    throw new Error('Aapka browser video recording support nahi karta. Chrome ya Edge browser use karein.');
+  }
+
   const videoStream = canvas.captureStream(30);
   const videoTracks = videoStream.getVideoTracks();
   const primaryVideoTrack = videoTracks[0] as
@@ -535,9 +540,14 @@ export async function exportNotesVideoBlob(params: {
     'video/mp4',
   ];
   const selectedMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
-  const recorder = selectedMime
-    ? new MediaRecorder(videoStream, { mimeType: selectedMime, videoBitsPerSecond: 3500000 })
-    : new MediaRecorder(videoStream);
+  let recorder: MediaRecorder;
+  try {
+    recorder = selectedMime
+      ? new MediaRecorder(videoStream, { mimeType: selectedMime, videoBitsPerSecond: 3500000 })
+      : new MediaRecorder(videoStream);
+  } catch {
+    recorder = new MediaRecorder(videoStream);
+  }
 
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (e) => {
@@ -549,11 +559,12 @@ export async function exportNotesVideoBlob(params: {
       videoTracks.forEach((t) => t.stop());
       resolve(new Blob(chunks, { type: recorder.mimeType || selectedMime || 'video/webm' }));
     };
-    recorder.onerror = (e) => {
+    recorder.onerror = () => {
       videoTracks.forEach((t) => t.stop());
-      reject(e);
+      reject(new Error('Video recording error aaya. Dobara try karein.'));
     };
   });
+  stopPromise.catch(() => undefined);
 
   try {
     recorder.start(200);
@@ -692,6 +703,9 @@ export async function exportNotesVideoBlob(params: {
       recorder.stop();
     }
     const blob = await stopPromise;
+    if (!blob || blob.size === 0) {
+      throw new Error('Video empty record hua. Kripya dubara Export karein.');
+    }
     const actualMime = blob.type || 'video/webm';
     const extension = actualMime.includes('mp4') ? 'mp4' : 'webm';
     onProgress({
@@ -702,6 +716,12 @@ export async function exportNotesVideoBlob(params: {
     });
     return { blob, mimeType: actualMime, extension };
   } finally {
+    try {
+      if (recorder.state !== 'inactive') recorder.stop();
+    } catch {
+      // Ignore cleanup stop errors
+    }
+    videoTracks.forEach((t) => t.stop());
     canvas.remove();
   }
 }

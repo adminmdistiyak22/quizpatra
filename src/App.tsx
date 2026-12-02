@@ -2,7 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { User, onAuthStateChanged } from 'firebase/auth';
 import {
   Check,
+  Cloud,
   Crown,
+  FolderOpen,
+  History,
   LogIn,
   LogOut,
   Moon,
@@ -23,12 +26,14 @@ import { NotesTopicStudio } from './components/NotesTopicStudio';
 import { PdfStudio } from './components/PdfStudio';
 import { PlansView } from './components/PlansView';
 import { QuizEditorPanel } from './components/QuizEditorPanel';
+import { StudioHistoryPanel } from './components/StudioHistoryPanel';
 import {
   DEFAULT_APP_CONFIG,
   DEFAULT_SETTINGS,
   DEFAULT_SHARE_DESCRIPTION,
   DEFAULT_SHARE_TITLE,
   FIXED_OG_IMAGE_URL,
+  THEME_PRESETS,
 } from './constants/themes';
 import {
   auth,
@@ -75,6 +80,16 @@ import {
   saveQuestionsDraft,
   saveSettingsDraft,
 } from './utils/draftStorage';
+import { generateQuizPdfBlob } from './utils/canvasRenderer';
+import { getRemainingFreePdfPagesToday } from './utils/photoScanClient';
+import {
+  McqHistoryItem,
+  buildMcqFingerprint,
+  loadStudioHistory,
+  removeStudioHistoryEntry,
+  saveStudioHistoryEntry,
+} from './utils/studioHistoryStorage';
+import { FreePdfLimitError } from './utils/vectorPdfClient';
 
 type ActiveRoute =
   | { type: 'studio' }
@@ -163,6 +178,10 @@ export default function App() {
   const [userPayments, setUserPayments] = useState<PaymentRequest[]>([]);
   const [userTickets, setUserTickets] = useState<SupportTicket[]>([]);
   const [vviHistory, setVviHistory] = useState<SavedVviHistory[]>([]);
+  const [mcqHistory, setMcqHistory] = useState<McqHistoryItem[]>([]);
+  const [showMcqHistory, setShowMcqHistory] = useState(false);
+  const [downloadingMcqHistoryId, setDownloadingMcqHistoryId] = useState<string | null>(null);
+  const [activeMcqHistoryId, setActiveMcqHistoryId] = useState<string | null>(null);
   const [selectedPlanHint, setSelectedPlanHint] = useState<PaidPlanId | undefined>(undefined);
 
   // Real-time Public AppConfig & Dynamic Pages
@@ -203,6 +222,16 @@ export default function App() {
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
   }, [accountMenuOpen]);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadStudioHistory('mcq').then((list) => {
+      if (!cancelled) setMcqHistory(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Hydrate large uploaded images from IndexedDB if not already loaded from fallback
   useEffect(() => {
@@ -501,6 +530,104 @@ export default function App() {
     } catch {
       notify('error', 'Delete karne me dikkat aayi.');
     }
+  };
+
+  const recordMcqHistorySnapshot = async (
+    targetQuestions: QuizQuestion[],
+    targetSettings: StudioSettings,
+    sourceLabel: string
+  ) => {
+    if (!targetQuestions || targetQuestions.length === 0) return;
+    const nowIso = new Date().toISOString();
+    const item: McqHistoryItem = {
+      id: `mcq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title:
+        targetSettings.quizTitle.trim() ||
+        targetQuestions[0]?.question.slice(0, 60) ||
+        'Untitled MCQ Quiz',
+      subjectTag: targetSettings.subjectTag.trim() || 'MCQ / Quiz',
+      questionCount: targetQuestions.length,
+      source: sourceLabel,
+      fingerprint: buildMcqFingerprint(targetQuestions, targetSettings),
+      questions: targetQuestions,
+      settings: targetSettings,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const updated = await saveStudioHistoryEntry('mcq', item);
+    setMcqHistory(updated);
+    if (updated[0]) setActiveMcqHistoryId(updated[0].id);
+  };
+
+  const handleLoadMcqHistoryItem = (id: string) => {
+    const found = mcqHistory.find((h) => h.id === id);
+    if (!found) return;
+    setQuestions(found.questions);
+    setSettings({ ...DEFAULT_SETTINGS, ...found.settings });
+    setActiveIndex(0);
+    setActiveMcqHistoryId(found.id);
+    setShowMcqHistory(false);
+    notify('success', `"${found.title}" History se load ho gaya!`);
+  };
+
+  const handleDownloadMcqHistoryPdf = async (id: string) => {
+    if (downloadingMcqHistoryId) return;
+    const found = mcqHistory.find((h) => h.id === id);
+    if (!found || found.questions.length === 0) return;
+    const itemUsesProTheme = Boolean(
+      found.settings.customBgUrl ||
+        found.settings.themeId === 'custom-brand' ||
+        THEME_PRESETS.find((t) => t.id === found.settings.themeId)?.tier === 'pro'
+    );
+    const effectiveSettings =
+      !proActive && itemUsesProTheme
+        ? { ...found.settings, themeId: 'classic-slate', customBgUrl: '' }
+        : found.settings;
+
+    setDownloadingMcqHistoryId(id);
+    try {
+      const blob = await generateQuizPdfBlob({
+        mode: 'practice',
+        questions: found.questions,
+        settings: effectiveSettings,
+        appConfig,
+        isProActive: proActive,
+        userId: user?.uid,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const slug = (found.settings.quizTitle || 'quizpatra').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      a.download = `${slug}-practice.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      void trackDailyMetric('exports');
+      if (!proActive) {
+        const pdfLimit = Math.max(1, Math.min(50, Math.round(Number(appConfig.freePdfDailyPageLimit) || 3)));
+        const left = getRemainingFreePdfPagesToday(user?.uid, pdfLimit);
+        notify('success', `Quiz PDF History se download ho gayi! (Aaj ${left}/${pdfLimit} Free PDF page bache hain)`);
+      } else {
+        notify('success', 'Quiz PDF History se download ho gayi!');
+      }
+    } catch (err) {
+      if (err instanceof FreePdfLimitError) {
+        notify('info', err.message);
+        setRoute({ type: 'plans' });
+      } else {
+        notify('error', (err as Error).message || 'PDF banane me problem aayi.');
+      }
+    } finally {
+      setDownloadingMcqHistoryId(null);
+    }
+  };
+
+  const handleDeleteMcqHistoryItem = async (id: string) => {
+    const updated = await removeStudioHistoryEntry('mcq', id);
+    setMcqHistory(updated);
+    if (activeMcqHistoryId === id) setActiveMcqHistoryId(null);
+    notify('info', 'History entry delete ho gayi.');
   };
 
   const handleShareWebsite = async () => {
@@ -825,35 +952,44 @@ export default function App() {
           </div>
         ) : (
         <>
-        {(route.type === 'studio' || route.type === 'notes' || route.type === 'pdf' || route.type === 'vvi') && (
-          <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 overflow-x-auto no-scrollbar">
-              <div className="inline-flex flex-nowrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl min-w-max">
-                {(
-                  [
-                    mcqEnabled ? { type: 'studio' as const, label: 'MCQ / Quiz' } : null,
-                    notesEnabled ? { type: 'notes' as const, label: 'Theory & Notes' } : null,
-                    pdfEnabled ? { type: 'pdf' as const, label: 'PDF Studio' } : null,
-                    vviEnabled ? { type: 'vvi' as const, label: 'Board VVI / PYQ' } : null,
-                  ].filter(Boolean) as { type: 'studio' | 'notes' | 'pdf' | 'vvi'; label: string }[]
-                ).map((item, idx) => (
-                  <button
-                    key={item.type}
-                    type="button"
-                    onClick={() => setRoute({ type: item.type })}
-                    className={`px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap shrink-0 text-center ${
-                      route.type === item.type
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {idx + 1}. {item.label}
-                  </button>
-                ))}
+        {(route.type === 'studio' || route.type === 'notes' || route.type === 'pdf' || route.type === 'vvi') && (() => {
+          const studioNavItems = [
+            mcqEnabled ? { type: 'studio' as const, label: 'MCQ / Quiz' } : null,
+            notesEnabled ? { type: 'notes' as const, label: 'Theory & Notes' } : null,
+            pdfEnabled ? { type: 'pdf' as const, label: 'PDF Studio' } : null,
+            vviEnabled ? { type: 'vvi' as const, label: 'Board VVI / PYQ' } : null,
+          ].filter(Boolean) as { type: 'studio' | 'notes' | 'pdf' | 'vvi'; label: string }[];
+          const mobileGridClass =
+            studioNavItems.length === 3
+              ? 'grid grid-cols-3'
+              : studioNavItems.length === 1
+              ? 'grid grid-cols-1'
+              : 'grid grid-cols-2';
+          return (
+            <div className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+              <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 sm:overflow-x-auto no-scrollbar">
+                <div
+                  className={`${mobileGridClass} sm:inline-flex sm:flex-nowrap items-center gap-1.5 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl w-full sm:w-auto sm:min-w-max`}
+                >
+                  {studioNavItems.map((item, idx) => (
+                    <button
+                      key={item.type}
+                      type="button"
+                      onClick={() => setRoute({ type: item.type })}
+                      className={`px-2.5 sm:px-4 py-2 text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap truncate text-center ${
+                        route.type === item.type
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {idx + 1}. {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {route.type === 'studio' && (
           mcqEnabled ? (
@@ -870,8 +1006,20 @@ export default function App() {
                 <span>{proActive ? 'Pro Active (No Watermark)' : 'Free Plan (With Watermark)'}</span>
               </div>
 
-              {!proActive && (
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowMcqHistory((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                    showMcqHistory
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-indigo-500'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  History ({mcqHistory.length})
+                </button>
+                {!proActive && (
                   <button
                     type="button"
                     onClick={() => setRoute({ type: 'plans' })}
@@ -880,9 +1028,75 @@ export default function App() {
                     <Crown className="w-3.5 h-3.5" />
                     Go Pro (₹{appConfig.plan1DayPrice})
                   </button>
-                </div>
-              )}
+                )}
+              </div>
             </div>
+
+            {showMcqHistory && (
+              <StudioHistoryPanel
+                title="Saved MCQ / Quiz History"
+                subtitle="Website band hone ya naya quiz banane par bhi aapka purana kaam yahan surakshit rehta hai — kabhi bhi Dekhein / Load karein ya PDF download karein."
+                items={mcqHistory.map((item) => ({
+                  id: item.id,
+                  title: item.title,
+                  metaLine: `${item.subjectTag} · ${item.questionCount} Questions`,
+                  source: item.source,
+                  updatedAt: item.updatedAt,
+                  isActive: activeMcqHistoryId === item.id,
+                }))}
+                emptyText="Abhi tak MCQ / Quiz me koi history save nahi hai. Photo scan karein, Bulk Paste convert karein, PDF/Video export karein ya 'Save Current' par click karein."
+                canSaveCurrent={questions.length > 0}
+                onSaveCurrent={() => {
+                  void recordMcqHistorySnapshot(questions, settings, 'Manual Save').then(() => {
+                    notify('success', 'Current MCQ Quiz History me save ho gaya!');
+                  });
+                }}
+                onClose={() => setShowMcqHistory(false)}
+                onLoadItem={handleLoadMcqHistoryItem}
+                onDownloadItem={(id) => void handleDownloadMcqHistoryPdf(id)}
+                downloadLabel="Practice PDF"
+                downloadingId={downloadingMcqHistoryId}
+                onDeleteItem={(id) => void handleDeleteMcqHistoryItem(id)}
+                extraContent={
+                  user && cloudQuizzes.length > 0 ? (
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-700/80 space-y-2">
+                      <div className="text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                        <Cloud className="w-3.5 h-3.5 text-indigo-500" />
+                        Cloud Saved Quizzes ({cloudQuizzes.length})
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
+                        {cloudQuizzes.map((cq) => (
+                          <div
+                            key={cq.id}
+                            className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {cq.title}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {cq.questions.length} Questions
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleLoadFromCloud(cq);
+                                setShowMcqHistory(false);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shrink-0"
+                            >
+                              <FolderOpen className="w-3 h-3" />
+                              Load
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null
+                }
+              />
+            )}
 
             {/* Two-Zone Studio Grid */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -904,6 +1118,9 @@ export default function App() {
                   onLoadFromCloud={handleLoadFromCloud}
                   onDeleteFromCloud={handleDeleteFromCloud}
                   savingCloud={savingCloud}
+                  onRecordHistory={(nextQ, nextS, src) => {
+                    void recordMcqHistorySnapshot(nextQ, nextS, src);
+                  }}
                   onNotify={notify}
                 />
                 <DesignControlsPanel
@@ -931,6 +1148,9 @@ export default function App() {
                   userId={user?.uid}
                   onOpenPlans={() => setRoute({ type: 'plans' })}
                   onTrackExport={() => trackDailyMetric('exports')}
+                  onRecordHistory={(src) => {
+                    void recordMcqHistorySnapshot(questions, settings, src);
+                  }}
                   onNotify={notify}
                 />
               </div>

@@ -56,6 +56,11 @@ interface QuizEditorPanelProps {
   onLoadFromCloud: (quiz: SavedQuiz) => void;
   onDeleteFromCloud: (quizId: string) => Promise<void>;
   savingCloud: boolean;
+  onRecordHistory?: (
+    nextQuestions: QuizQuestion[],
+    nextSettings: StudioSettings,
+    sourceLabel: string
+  ) => void;
   onNotify: (type: 'success' | 'error' | 'info', text: string) => void;
 }
 
@@ -91,6 +96,7 @@ export const QuizEditorPanel: React.FC<QuizEditorPanelProps> = ({
   onLoadFromCloud,
   onDeleteFromCloud,
   savingCloud,
+  onRecordHistory,
   onNotify,
 }) => {
   const [initialBulk] = useState(() => loadBulkDraft(SAMPLE_BULK_TEXT));
@@ -196,16 +202,20 @@ export const QuizEditorPanel: React.FC<QuizEditorPanelProps> = ({
       onNotify('error', 'Koi valid MCQ nahi mila. Format check karein: Q1. ... A) ... B) ... Ans: A');
       return;
     }
+    let nextQuestions: QuizQuestion[];
     if (bulkMode === 'replace') {
-      setQuestions(parsed);
+      nextQuestions = parsed;
+      setQuestions(nextQuestions);
       setActiveIndex(0);
     } else {
       const firstNewIndex = questions.length;
-      setQuestions((prev) => [...prev, ...parsed]);
+      nextQuestions = [...questions, ...parsed];
+      setQuestions(nextQuestions);
       setActiveIndex(firstNewIndex);
     }
     setQuizInputMode('manual');
     setTab('single');
+    onRecordHistory?.(nextQuestions, settings, 'Write / Bulk Paste');
     onNotify('success', `${parsed.length} questions convert hokar Live Preview par aa gaye!`);
   };
 
@@ -222,8 +232,10 @@ export const QuizEditorPanel: React.FC<QuizEditorPanelProps> = ({
     const a = document.createElement('a');
     a.href = url;
     a.download = `${(settings.quizTitle || 'quizpatra-backup').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.json`;
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
     onNotify('success', 'Quiz backup file (.json) download ho gayi.');
   };
 
@@ -274,6 +286,7 @@ export const QuizEditorPanel: React.FC<QuizEditorPanelProps> = ({
   };
 
   const handleExtractFromPhotos = async () => {
+    if (scanningPhotos) return;
     if (!photoScanEnabled) {
       onNotify('info', 'Photo Scan abhi Admin dwara band kiya gaya hai.');
       return;
@@ -308,22 +321,28 @@ export const QuizEditorPanel: React.FC<QuizEditorPanelProps> = ({
         setUsedScansToday(incrementFreeAiScansToday(user?.uid));
       }
 
+      let nextQuestions: QuizQuestion[];
+      let nextSettings = settings;
       if (scanInsertMode === 'replace') {
-        setQuestions(result.questions);
+        nextQuestions = result.questions;
+        nextSettings = {
+          ...settings,
+          quizTitle: result.quizTitle || settings.quizTitle,
+          subjectTag: result.subjectTag || settings.subjectTag,
+        };
+        setQuestions(nextQuestions);
         setActiveIndex(0);
-        setSettings((s) => ({
-          ...s,
-          quizTitle: result.quizTitle || s.quizTitle,
-          subjectTag: result.subjectTag || s.subjectTag,
-        }));
+        setSettings(nextSettings);
       } else {
         const firstNewIndex = questions.length;
-        setQuestions((prev) => [...prev, ...result.questions]);
+        nextQuestions = [...questions, ...result.questions];
+        setQuestions(nextQuestions);
         setActiveIndex(firstNewIndex);
       }
 
       setQuizInputMode('manual');
       setTab('single');
+      onRecordHistory?.(nextQuestions, nextSettings, 'AI Photo Scan');
       onNotify(
         'success',
         `${result.questions.length} MCQs (right answers auto-selected) photo se taiyar hokar Video & Typed PDF Studio me aa gaye!`

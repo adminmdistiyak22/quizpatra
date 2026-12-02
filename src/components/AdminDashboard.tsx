@@ -10,17 +10,22 @@ import {
   EyeOff,
   FilePlus2,
   FileText,
+  Globe,
   Image as ImageIcon,
   Layers,
   LayoutGrid,
   LifeBuoy,
   Lock,
+  Megaphone,
   Palette,
   Pencil,
+  QrCode,
   RefreshCw,
   Save,
   Search,
   Share2,
+  ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
@@ -51,7 +56,6 @@ import {
   fetchAllUsersOnce,
   fetchAppConfigOnce,
   formatDateTime,
-  getTodayDateKey,
   getUserVviCredits,
   isPlanActive,
   makeSafeId,
@@ -81,6 +85,7 @@ import {
 } from '../types';
 import { compressImageDataUrl } from '../utils/canvasRenderer';
 import { resolveA4Palette, resolveSlideCustomTheme } from '../utils/themePalette';
+import { AdminAnalyticsCharts } from './AdminAnalyticsCharts';
 import { CropModalMode, ImageCropAdjustModal } from './ImageCropAdjustModal';
 
 interface AdminDashboardProps {
@@ -95,24 +100,36 @@ type AdminTab =
   | 'users'
   | 'payments'
   | 'branding'
+  | 'announcement'
+  | 'share'
   | 'studios'
+  | 'aiLimits'
   | 'freeThemes'
   | 'pricing'
+  | 'upi'
   | 'watermark'
   | 'pages'
-  | 'support';
+  | 'social'
+  | 'support'
+  | 'maintenance';
 
 const SECTION_ORDER: AdminTab[] = [
   'overview',
   'users',
   'payments',
   'branding',
+  'announcement',
+  'share',
   'studios',
+  'aiLimits',
   'freeThemes',
   'pricing',
+  'upi',
   'watermark',
   'pages',
+  'social',
   'support',
+  'maintenance',
 ];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -139,12 +156,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     users: null,
     payments: null,
     branding: null,
+    announcement: null,
+    share: null,
     studios: null,
+    aiLimits: null,
     freeThemes: null,
     pricing: null,
+    upi: null,
     watermark: null,
     pages: null,
+    social: null,
     support: null,
+    maintenance: null,
   });
 
   // Refresh state per section (includes minimum visual spin so user sees clear spin feedback)
@@ -293,32 +316,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const activeSectionBusy = refreshingSection === tab;
   const activeSectionRefreshedAt = refreshedAtMap[tab];
 
-  const todayKey = getTodayDateKey();
-  const todayStats = stats.find((s) => s.dateKey === todayKey) || {
-    dateKey: todayKey,
-    visits: 0,
-    exports: 0,
-    shares: 0,
-  };
-
-  const totals = useMemo(() => {
-    return stats.reduce(
-      (acc, s) => ({
-        visits: acc.visits + (s.visits || 0),
-        exports: acc.exports + (s.exports || 0),
-        shares: acc.shares + (s.shares || 0),
-      }),
-      { visits: 0, exports: 0, shares: 0 }
-    );
-  }, [stats]);
-
   const userExpiries = useMemo(() => users.map((u) => u.planExpiryMs), [users]);
   const nowMs = useExpiryClock(userExpiries);
-
-  const activeProUsers = useMemo(
-    () => users.filter((u) => isPlanActive(u, nowMs)),
-    [users, nowMs]
-  );
 
   const pendingPayments = useMemo(
     () => payments.filter((p) => p.status === 'pending'),
@@ -674,15 +673,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     },
     {
       id: 'branding',
-      label: 'Branding & Share',
-      heading: 'Website Branding, Notice & Share Preview',
+      label: 'Site Branding',
+      heading: 'Website Name, Logo & Footer Tagline',
       icon: <Sparkles className="w-4 h-4 shrink-0" />,
     },
     {
+      id: 'announcement',
+      label: 'Notice Banner',
+      heading: 'Top Website Announcement Notice',
+      icon: <Megaphone className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'share',
+      label: 'Share Preview',
+      heading: 'WhatsApp & Social Link Share Card',
+      icon: <Share2 className="w-4 h-4 shrink-0" />,
+    },
+    {
       id: 'studios',
-      label: 'Studios & Limits',
-      heading: 'Studios, AI Scan & Pro Feature Controls',
+      label: 'Studios Control',
+      heading: '4 Website Categories (On/Off & Pro Locks)',
       icon: <Layers className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'aiLimits',
+      label: 'AI & Free Limits',
+      heading: 'AI Photo Scan & Daily Free Limits',
+      icon: <SlidersHorizontal className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'freeThemes',
@@ -692,9 +709,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     },
     {
       id: 'pricing',
-      label: 'Plans & UPI',
-      heading: 'Pro Plan Pricing & UPI Scanner',
+      label: 'Plan Pricing',
+      heading: 'Pro & VVI Plan Prices (INR)',
       icon: <Wallet className="w-4 h-4 shrink-0" />,
+    },
+    {
+      id: 'upi',
+      label: 'UPI & QR Scanner',
+      heading: 'UPI ID, Merchant Name & Payment QR',
+      icon: <QrCode className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'watermark',
@@ -709,11 +732,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       icon: <FileText className="w-4 h-4 shrink-0" />,
     },
     {
+      id: 'social',
+      label: 'Social & Tutorial',
+      heading: 'Social Channels, Tutorial Video & Contact Email',
+      icon: <Globe className="w-4 h-4 shrink-0" />,
+    },
+    {
       id: 'support',
-      label: 'Social & Support',
-      heading: 'Social Links & Creator Support Inbox',
+      label: 'Support Tickets',
+      heading: 'Creator Support Inbox',
       icon: <LifeBuoy className="w-4 h-4 shrink-0" />,
       badge: openTickets.length,
+    },
+    {
+      id: 'maintenance',
+      label: 'Maintenance',
+      heading: 'Website Maintenance Mode Control',
+      icon: <ShieldAlert className="w-4 h-4 shrink-0" />,
     },
   ];
 
@@ -867,71 +902,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           onScroll={handleTrackScroll}
           className="flex flex-row flex-nowrap overflow-x-auto snap-x snap-mandatory gap-6 pb-4 scroll-smooth items-start"
         >
-          {/* SECTION 1: DASHBOARD (ANALYTICS OVERVIEW) */}
+          {/* SECTION 1: DASHBOARD (ANALYTICS OVERVIEW & GRAPHS) */}
           <section
             ref={(el) => {
               sectionRefs.current.overview = el;
             }}
             className="w-full shrink-0 snap-start space-y-5"
           >
-            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
-              {[
-                { label: "Today's Visits", value: todayStats.visits },
-                { label: 'Total Visits', value: totals.visits },
-                { label: 'Total Accounts', value: users.length },
-                { label: 'Active Pro Plans', value: activeProUsers.length },
-                { label: 'Total Exports', value: totals.exports },
-                { label: 'Website Shares', value: totals.shares },
-              ].map((kpi) => (
-                <div
-                  key={kpi.label}
-                  className="p-4 sm:p-5 bg-[#131C2E] border border-slate-800/90 rounded-2xl space-y-2.5"
-                >
-                  <p className="text-xs sm:text-sm font-medium text-slate-400">{kpi.label}</p>
-                  <p className="text-2xl sm:text-3xl font-extrabold font-mono-tabular text-white">
-                    {kpi.value}
-                  </p>
-                </div>
-              ))}
-            </div>
-
-            <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-800/90">
-                <h3 className="text-base font-bold text-white">Daily Activity Log</h3>
-              </div>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs sm:text-sm">
-                  <thead className="bg-[#0B1220] text-slate-200 border-b border-slate-800/90">
-                    <tr>
-                      <th className="py-3 px-4 font-semibold">Date</th>
-                      <th className="py-3 px-4 font-semibold text-right">Daily Visits</th>
-                      <th className="py-3 px-4 font-semibold text-right">
-                        Video / PDF Exports
-                      </th>
-                      <th className="py-3 px-4 font-semibold text-right">Shares</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/80 font-mono-tabular">
-                    {stats.length === 0 ? (
-                      <tr>
-                        <td colSpan={4} className="py-10 px-4 text-center text-sm text-slate-400">
-                          Traffic data will appear here as signed-in users visit and export.
-                        </td>
-                      </tr>
-                    ) : (
-                      stats.slice(0, 14).map((s) => (
-                        <tr key={s.dateKey} className="hover:bg-white/[0.02]">
-                          <td className="py-3 px-4 text-white">{s.dateKey}</td>
-                          <td className="py-3 px-4 text-right text-slate-300">{s.visits}</td>
-                          <td className="py-3 px-4 text-right text-slate-300">{s.exports}</td>
-                          <td className="py-3 px-4 text-right text-slate-300">{s.shares}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <AdminAnalyticsCharts
+              stats={stats}
+              payments={payments}
+              users={users}
+              tickets={tickets}
+              nowMs={nowMs}
+            />
           </section>
 
           {/* SECTION 2: ACCOUNT (USERS & PLANS DIRECTORY) */}
@@ -1215,7 +1199,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </section>
 
-          {/* SECTION 4: BRANDING, NOTICE, MAINTENANCE & SHARE PREVIEW */}
+          {/* SECTION 4: SITE BRANDING (NAME, LOGO & FOOTER TAGLINE) */}
           <section
             ref={(el) => {
               sectionRefs.current.branding = el;
@@ -1223,15 +1207,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             className="w-full shrink-0 snap-start space-y-6"
           >
             <form onSubmit={handleSaveConfig} className="space-y-6">
-              {/* Website Name, Logo, Announcement, Footer & Maintenance */}
               <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="text-base font-bold text-white">
-                      Website Name, Logo, Notice &amp; Maintenance
+                      Website Name, Header Logo &amp; Footer Tagline
                     </h3>
                     <p className="text-xs text-slate-400">
-                      Header naam/logo, top announcement strip, footer tagline aur maintenance mode yahan se control karein.
+                      Header me dikhne wala website naam, logo aur neeche footer tagline yahan se badlein.
                     </p>
                   </div>
 
@@ -1269,7 +1252,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     />
                   </div>
 
-                  <div className="space-y-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                      Footer Tagline (Website Footer text)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={180}
+                      value={draftConfig.footerTagline ?? ''}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, footerTagline: e.target.value }))
+                      }
+                      placeholder="Free MCQ Video, Shorts & Hindi PDF Studio for Educators"
+                      className="w-full px-3.5 py-2.5 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+
+                  <div className="md:col-span-2 space-y-2">
                     <label className="block text-xs font-medium text-slate-300">
                       Website Logo (Upload PNG/JPG ya URL dalein)
                     </label>
@@ -1330,197 +1329,215 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       className="w-full px-3.5 py-2 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
                     />
                   </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Top Announcement Notice (Website Header ke neeche dikhega)
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={240}
-                      value={draftConfig.announcementText || ''}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, announcementText: e.target.value }))
-                      }
-                      placeholder="e.g. Board VVI 2027 Pro Offer: ₹29 me 1 Subject!"
-                      className="w-full px-3.5 py-2.5 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                      Footer Tagline (Website Footer text)
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={180}
-                      value={draftConfig.footerTagline ?? ''}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, footerTagline: e.target.value }))
-                      }
-                      placeholder="Free MCQ Video, Shorts & Hindi PDF Studio for Educators"
-                      className="w-full px-3.5 py-2.5 text-xs bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
-                    />
-                  </div>
-                </div>
-
-                {/* Maintenance Mode Switch */}
-                <div className="p-4 rounded-xl bg-[#0B1220] border border-slate-800 space-y-3">
-                  <label className="flex items-start justify-between gap-3 cursor-pointer">
-                    <div>
-                      <div className="text-xs font-bold text-white">
-                        Website Maintenance Mode (Public Site Temporarily Band Karein)
-                      </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        ON karne par visitors ko sirf maintenance notice dikhega (#admin hamesha khula rahega).
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(draftConfig.maintenanceMode)}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, maintenanceMode: e.target.checked }))
-                      }
-                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
-                    />
-                  </label>
-                  <div>
-                    <label className="block text-[11px] text-slate-300 mb-1">
-                      Maintenance Notice Message
-                    </label>
-                    <input
-                      type="text"
-                      maxLength={320}
-                      value={draftConfig.maintenanceMessage ?? ''}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, maintenanceMessage: e.target.value }))
-                      }
-                      placeholder="Website maintenance par hai. Kripya kuch samay baad dobara visit karein."
-                      className="w-full px-3 py-2 text-xs bg-[#131C2E] border border-slate-700 focus:border-rose-500 outline-none rounded-xl text-white"
-                    />
-                  </div>
-                </div>
-
-                <div className="pt-2 flex justify-end border-t border-slate-800">
-                  <button
-                    type="submit"
-                    disabled={savingConfig}
-                    className="inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
-                  >
-                    <Save className="w-4 h-4" />
-                    {savingConfig ? 'Saving...' : 'Save Branding & Maintenance'}
-                  </button>
-                </div>
-              </div>
-
-              {/* Share Preview (WhatsApp / Social Link Card) */}
-              <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-base font-bold text-white flex items-center gap-2">
-                      <Share2 className="w-4 h-4 text-emerald-400" />
-                      WhatsApp &amp; Social Share Preview
-                    </h3>
-                    <p className="text-xs text-slate-400">
-                      WhatsApp aur social media par link share karne par fixed <span className="font-mono text-emerald-300">og-image.jpg</span> (1200×630) aur neeche diya gaya Title / Description dikhega.
-                    </p>
-                  </div>
-                  <span className="text-[11px] font-mono-tabular px-2.5 py-1 rounded-lg bg-[#0B1220] border border-slate-800 text-slate-300">
-                    16:9 · 1200×630 px
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-                  <div className="lg:col-span-7 space-y-2.5">
-                    <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
-                      <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
-                      WhatsApp Share Card Preview (public/og-image.jpg)
-                    </span>
-
-                    <div className="rounded-2xl overflow-hidden border border-slate-700/80 bg-[#0B1220] shadow-lg">
-                      <div className="relative w-full aspect-[1200/630] bg-slate-950 flex items-center justify-center overflow-hidden">
-                        <img
-                          src="/og-image.jpg"
-                          alt="QuizPatra 1200x630 Share Preview"
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                      <div className="p-3.5 bg-[#111B2E] border-t border-slate-800 space-y-1">
-                        <p className="text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
-                          quizpatra.onrender.com
-                        </p>
-                        <p className="text-sm font-bold text-white line-clamp-1">
-                          {(draftConfig.shareTitle ?? DEFAULT_SHARE_TITLE).trim() || DEFAULT_SHARE_TITLE}
-                        </p>
-                        <p className="text-xs text-slate-300 line-clamp-2">
-                          {(draftConfig.shareDescription ?? DEFAULT_SHARE_DESCRIPTION).trim() ||
-                            DEFAULT_SHARE_DESCRIPTION}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="lg:col-span-5 space-y-4">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-200 mb-1.5">
-                        1. Share Title
-                      </label>
-                      <input
-                        type="text"
-                        maxLength={140}
-                        value={draftConfig.shareTitle ?? DEFAULT_SHARE_TITLE}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({ ...c, shareTitle: e.target.value }))
-                        }
-                        placeholder={DEFAULT_SHARE_TITLE}
-                        className="w-full px-3.5 py-2.5 text-sm font-semibold bg-[#0B1220] border border-slate-800 focus:border-emerald-500 outline-none rounded-xl text-white"
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-200 mb-1.5">
-                        2. Share Description
-                      </label>
-                      <textarea
-                        rows={4}
-                        maxLength={320}
-                        value={draftConfig.shareDescription ?? DEFAULT_SHARE_DESCRIPTION}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({ ...c, shareDescription: e.target.value }))
-                        }
-                        placeholder={DEFAULT_SHARE_DESCRIPTION}
-                        className="w-full px-3.5 py-2.5 text-sm bg-[#0B1220] border border-slate-800 focus:border-emerald-500 outline-none rounded-xl text-white resize-none"
-                      />
-                    </div>
-
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Share image hamesha static <span className="font-mono text-slate-300">og-image.jpg</span> file se aati hai taaki WhatsApp crawler use bina rukawat ke dikha sake.
-                    </p>
-                  </div>
                 </div>
 
                 <div className="pt-3 flex justify-end border-t border-slate-800">
                   <button
                     type="submit"
                     disabled={savingConfig}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
                   >
                     <Save className="w-4 h-4" />
-                    {savingConfig ? 'Saving...' : 'Save Share Preview'}
+                    {savingConfig ? 'Saving...' : 'Save Site Branding'}
                   </button>
                 </div>
               </div>
             </form>
           </section>
 
-          {/* SECTION 5: STUDIOS, AI SCAN & FEATURE LOCK CONTROLS */}
+          {/* SECTION 5: TOP ANNOUNCEMENT NOTICE BAR */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.announcement = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <form
+              onSubmit={handleSaveConfig}
+              className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5"
+            >
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Megaphone className="w-4 h-4 text-amber-400" />
+                  Top Announcement Notice Banner
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Website header ke bilkul neeche dikhne wali live offer ya important notice patti yahan se chalayein ya hatayein.
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <label className="block text-xs font-medium text-slate-300">
+                  Notice Text (Khali chhodne par banner band rahega)
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={240}
+                    value={draftConfig.announcementText || ''}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, announcementText: e.target.value }))
+                    }
+                    placeholder="e.g. Board VVI 2027 Pro Offer: ₹29 me 1 Subject!"
+                    className="flex-1 min-w-[220px] px-3.5 py-2.5 text-sm bg-[#0B1220] border border-slate-800 focus:border-rose-500 outline-none rounded-xl text-white"
+                  />
+                  {draftConfig.announcementText && (
+                    <button
+                      type="button"
+                      onClick={() => setDraftConfig((c) => ({ ...c, announcementText: '' }))}
+                      className="px-3 py-2.5 text-xs font-semibold bg-[#0B1220] border border-slate-700 hover:border-rose-500 text-rose-400 rounded-xl"
+                    >
+                      Clear Notice
+                    </button>
+                  )}
+                </div>
+
+                {/* Live Notice Strip Preview */}
+                <div className="p-3 rounded-xl bg-[#0B1220] border border-slate-800 space-y-1.5">
+                  <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                    Live Banner Preview:
+                  </span>
+                  {(draftConfig.announcementText || '').trim() ? (
+                    <div className="bg-indigo-600 text-white text-xs font-medium text-center px-4 py-2 rounded-lg">
+                      {draftConfig.announcementText}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-500 italic">
+                      Notice khali hai — abhi website par koi announcement strip nahi dikhegi.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="pt-3 flex justify-end border-t border-slate-800">
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingConfig ? 'Saving...' : 'Save Notice Banner'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* SECTION 6: WHATSAPP & SOCIAL SHARE PREVIEW */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.share = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <form
+              onSubmit={handleSaveConfig}
+              className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-white flex items-center gap-2">
+                    <Share2 className="w-4 h-4 text-emerald-400" />
+                    WhatsApp &amp; Social Share Preview
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    WhatsApp aur social media par link share karne par fixed <span className="font-mono text-emerald-300">og-image.jpg</span> (1200×630) aur neeche diya gaya Title / Description dikhega.
+                  </p>
+                </div>
+                <span className="text-[11px] font-mono-tabular px-2.5 py-1 rounded-lg bg-[#0B1220] border border-slate-800 text-slate-300">
+                  16:9 · 1200×630 px
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <div className="lg:col-span-7 space-y-2.5">
+                  <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-emerald-400" />
+                    WhatsApp Share Card Preview (public/og-image.jpg)
+                  </span>
+
+                  <div className="rounded-2xl overflow-hidden border border-slate-700/80 bg-[#0B1220] shadow-lg">
+                    <div className="relative w-full aspect-[1200/630] bg-slate-950 flex items-center justify-center overflow-hidden">
+                      <img
+                        src="/og-image.jpg"
+                        alt="QuizPatra 1200x630 Share Preview"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <div className="p-3.5 bg-[#111B2E] border-t border-slate-800 space-y-1">
+                      <p className="text-[10px] uppercase tracking-wider text-emerald-400 font-semibold">
+                        quizpatra.onrender.com
+                      </p>
+                      <p className="text-sm font-bold text-white line-clamp-1">
+                        {(draftConfig.shareTitle ?? DEFAULT_SHARE_TITLE).trim() || DEFAULT_SHARE_TITLE}
+                      </p>
+                      <p className="text-xs text-slate-300 line-clamp-2">
+                        {(draftConfig.shareDescription ?? DEFAULT_SHARE_DESCRIPTION).trim() ||
+                          DEFAULT_SHARE_DESCRIPTION}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="lg:col-span-5 space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                      1. Share Title
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={140}
+                      value={draftConfig.shareTitle ?? DEFAULT_SHARE_TITLE}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, shareTitle: e.target.value }))
+                      }
+                      placeholder={DEFAULT_SHARE_TITLE}
+                      className="w-full px-3.5 py-2.5 text-sm font-semibold bg-[#0B1220] border border-slate-800 focus:border-emerald-500 outline-none rounded-xl text-white"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-200 mb-1.5">
+                      2. Share Description
+                    </label>
+                    <textarea
+                      rows={4}
+                      maxLength={320}
+                      value={draftConfig.shareDescription ?? DEFAULT_SHARE_DESCRIPTION}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({ ...c, shareDescription: e.target.value }))
+                      }
+                      placeholder={DEFAULT_SHARE_DESCRIPTION}
+                      className="w-full px-3.5 py-2.5 text-sm bg-[#0B1220] border border-slate-800 focus:border-emerald-500 outline-none rounded-xl text-white resize-none"
+                    />
+                  </div>
+
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    Share image hamesha static <span className="font-mono text-slate-300">og-image.jpg</span> file se aati hai taaki WhatsApp crawler use bina rukawat ke dikha sake.
+                  </p>
+                </div>
+              </div>
+
+              <div className="pt-3 flex justify-end border-t border-slate-800">
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingConfig ? 'Saving...' : 'Save Share Preview'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* SECTION 7: STUDIOS ON/OFF & PRO FEATURE LOCKS */}
           <section
             ref={(el) => {
               sectionRefs.current.studios = el;
             }}
             className="w-full shrink-0 snap-start space-y-6"
           >
-            <form onSubmit={handleSaveConfig} className="space-y-6">
+            <form onSubmit={handleSaveConfig} className="space-y-5">
               {/* 4 Separate Studio Control Cards */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {/* 1. MCQ / Quiz Studio */}
@@ -1706,88 +1723,141 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               </div>
 
-              {/* AI Photo Scan & Daily Limit Controls */}
-              <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4">
-                <div>
-                  <h3 className="text-base font-bold text-white">
-                    AI Photo Scan &amp; Free Daily Limit Controls
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    Sabhi studios me copy/book photo scan aur free users ki daily AI limit yahan se set karein.
+              <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl px-5 py-3.5 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingConfig ? 'Saving...' : 'Save Studio Controls'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* SECTION 8: AI PHOTO SCAN & DAILY FREE LIMITS */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.aiLimits = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <form
+              onSubmit={handleSaveConfig}
+              className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5"
+            >
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
+                  AI Photo Scan &amp; Free Plan Daily Limits
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Copy/book photo scan AI aur Free users ki daily AI Scan + Free Daily PDF Pages limit yahan se set karein.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+                <label className="p-4 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="font-semibold text-white">Photo Scan AI (Copy/Book)</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      Photo upload / AI scan feature sabhi studios me chalu ya band karein.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draftConfig.aiPhotoScanEnabled !== false}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, aiPhotoScanEnabled: e.target.checked }))
+                    }
+                    className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                  />
+                </label>
+
+                <label className="p-4 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="font-semibold text-white">Photo Scan: Pro Plan Only</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      ON karne par Photo Scan sirf Pro Plan users use kar payenge.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draftConfig.aiPhotoProOnly)}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, aiPhotoProOnly: e.target.checked }))
+                    }
+                    className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                  />
+                </label>
+
+                <div className="p-4 rounded-xl bg-[#0B1220] border border-slate-800 space-y-2">
+                  <label className="block font-semibold text-white">
+                    Free Daily AI / Photo Scan Limit
+                  </label>
+                  <p className="text-[11px] text-slate-400">
+                    Free users ek din me kitni baar photo/AI scan kar sakte hain (Pro = Unlimited).
                   </p>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-xs">
-                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
-                    <div>
-                      <div className="font-semibold text-white">Photo Scan AI (Copy/Book)</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        Photo upload / AI scan feature sabhi studios me chalu ya band karein.
-                      </div>
-                    </div>
+                  <div className="flex items-center gap-2.5 pt-1">
                     <input
-                      type="checkbox"
-                      checked={draftConfig.aiPhotoScanEnabled !== false}
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={Number(draftConfig.aiPhotoFreeDailyLimit || 5)}
                       onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, aiPhotoScanEnabled: e.target.checked }))
+                        setDraftConfig((c) => ({
+                          ...c,
+                          aiPhotoFreeDailyLimit: Math.max(
+                            1,
+                            Math.min(100, Number(e.target.value) || 5)
+                          ),
+                        }))
                       }
-                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                      className="w-24 px-3 py-2 text-sm font-mono-tabular bg-[#131C2E] border border-slate-700 rounded-xl text-white"
                     />
-                  </label>
-
-                  <label className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 flex items-start justify-between gap-3 cursor-pointer">
-                    <div>
-                      <div className="font-semibold text-white">Photo Scan: Pro Plan Only</div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
-                        ON karne par Photo Scan sirf Pro Plan users use kar payenge.
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(draftConfig.aiPhotoProOnly)}
-                      onChange={(e) =>
-                        setDraftConfig((c) => ({ ...c, aiPhotoProOnly: e.target.checked }))
-                      }
-                      className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
-                    />
-                  </label>
-
-                  <div className="p-3.5 rounded-xl bg-[#0B1220] border border-slate-800 space-y-1.5">
-                    <label className="block font-semibold text-white">
-                      Free Daily AI / Photo Scan Limit
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min={1}
-                        max={100}
-                        value={Number(draftConfig.aiPhotoFreeDailyLimit || 5)}
-                        onChange={(e) =>
-                          setDraftConfig((c) => ({
-                            ...c,
-                            aiPhotoFreeDailyLimit: Math.max(
-                              1,
-                              Math.min(100, Number(e.target.value) || 5)
-                            ),
-                          }))
-                        }
-                        className="w-24 px-3 py-1.5 text-xs font-mono-tabular bg-[#131C2E] border border-slate-700 rounded-lg text-white"
-                      />
-                      <span className="text-[11px] text-slate-400">scans / day (Pro = Unlimited)</span>
-                    </div>
+                    <span className="text-xs text-slate-300">scans / day</span>
                   </div>
                 </div>
 
-                <div className="pt-3 flex justify-end border-t border-slate-800">
-                  <button
-                    type="submit"
-                    disabled={savingConfig}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
-                  >
-                    <Save className="w-4 h-4" />
-                    {savingConfig ? 'Saving...' : 'Save Studio & Feature Controls'}
-                  </button>
+                <div className="p-4 rounded-xl bg-[#0B1220] border border-slate-800 space-y-2">
+                  <label className="block font-semibold text-white">
+                    Free Daily PDF Pages Limit (MCQ, Notes &amp; PDF Studio)
+                  </label>
+                  <p className="text-[11px] text-slate-400">
+                    Free Plan me daily kitne PDF pages download free rahenge (Default: 3 pages/day).
+                  </p>
+                  <div className="flex items-center gap-2.5 pt-1">
+                    <input
+                      type="number"
+                      min={1}
+                      max={50}
+                      value={Number(draftConfig.freePdfDailyPageLimit ?? 3)}
+                      onChange={(e) =>
+                        setDraftConfig((c) => ({
+                          ...c,
+                          freePdfDailyPageLimit: Math.max(
+                            1,
+                            Math.min(50, Number(e.target.value) || 3)
+                          ),
+                        }))
+                      }
+                      className="w-24 px-3 py-2 text-sm font-mono-tabular bg-[#131C2E] border border-slate-700 rounded-xl text-white"
+                    />
+                    <span className="text-xs text-slate-300">pages / day (Pro = Unlimited)</span>
+                  </div>
                 </div>
+              </div>
+
+              <div className="pt-3 flex justify-end border-t border-slate-800">
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingConfig ? 'Saving...' : 'Save AI & Daily Limits'}
+                </button>
               </div>
             </form>
           </section>
@@ -2247,7 +2317,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </form>
           </section>
 
-          {/* SECTION 7: PRO PLAN PRICING & UPI SCANNER */}
+          {/* SECTION 10: PRO & VVI PLAN PRICING (INR) */}
           <section
             ref={(el) => {
               sectionRefs.current.pricing = el;
@@ -2259,11 +2329,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5"
             >
               <div>
-                <h3 className="text-base font-bold text-white">
-                  Paid Plan Prices (INR) &amp; UPI Payment Scanner
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Wallet className="w-4 h-4 text-emerald-400" />
+                  Paid Plan Prices (INR)
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Sabhi Studio Pro Plans aur Board VVI / PYQ Subject Plans ka price, UPI ID aur QR scanner yahan se update karein.
+                  Sabhi Studio Pro Plans aur Board VVI / PYQ Subject Packs ka daam (₹) yahan se set karein.
                 </p>
               </div>
 
@@ -2292,14 +2363,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 ))}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2 border-t border-slate-800">
+              <div className="pt-3 flex justify-end border-t border-slate-800">
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingConfig ? 'Saving...' : 'Save Plan Prices'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* SECTION 11: UPI ID & QR SCANNER */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.upi = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <form
+              onSubmit={handleSaveConfig}
+              className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5"
+            >
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <QrCode className="w-4 h-4 text-emerald-400" />
+                  UPI ID, Merchant Name &amp; Payment QR Scanner
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Plans &amp; Pricing page par users ko dikhne wala UPI ID, Payee Name aur QR Code yahan se update karein.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs text-slate-300 mb-1">UPI ID</label>
                   <input
                     type="text"
                     value={draftConfig.upiId}
                     onChange={(e) => setDraftConfig((c) => ({ ...c, upiId: e.target.value }))}
-                    className="w-full px-3 py-2 text-sm font-mono bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                    className="w-full px-3.5 py-2.5 text-sm font-mono bg-[#0B1220] border border-slate-800 rounded-xl text-white"
                   />
                 </div>
                 <div>
@@ -2312,17 +2417,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     onChange={(e) =>
                       setDraftConfig((c) => ({ ...c, upiMerchantName: e.target.value }))
                     }
-                    className="w-full px-3 py-2 text-sm bg-[#0B1220] border border-slate-800 rounded-xl text-white"
+                    className="w-full px-3.5 py-2.5 text-sm bg-[#0B1220] border border-slate-800 rounded-xl text-white"
                   />
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-3 pt-2">
-                <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl bg-[#0B1220] border border-slate-800">
+                <div className="flex items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => qrInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#0B1220] border border-slate-700 rounded-xl text-slate-200 hover:border-rose-500"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#131C2E] border border-slate-700 rounded-xl text-slate-200 hover:border-rose-500"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     {draftConfig.upiQrUrl ? 'Change UPI QR Image' : 'Upload UPI QR Scanner'}
@@ -2344,13 +2449,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     className="hidden"
                   />
                 </div>
-                {draftConfig.upiQrUrl && (
+                {draftConfig.upiQrUrl ? (
                   <img
                     src={draftConfig.upiQrUrl}
                     alt="Admin UPI QR"
                     referrerPolicy="no-referrer"
-                    className="w-16 h-16 rounded-lg border border-slate-700 object-contain bg-white"
+                    className="w-24 h-24 rounded-xl border border-slate-700 object-contain bg-white p-1"
                   />
+                ) : (
+                  <span className="text-xs text-slate-500">Koi QR Image upload nahi hai</span>
                 )}
               </div>
 
@@ -2361,7 +2468,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
                 >
                   <Save className="w-4 h-4" />
-                  {savingConfig ? 'Saving...' : 'Save Plan Prices & UPI'}
+                  {savingConfig ? 'Saving...' : 'Save UPI & QR Settings'}
                 </button>
               </div>
             </form>
@@ -2668,20 +2775,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </section>
 
-          {/* SECTION 9: SOCIAL LINKS & CREATOR SUPPORT INBOX */}
+          {/* SECTION 14: SOCIAL CHANNELS, TUTORIAL VIDEO & SUPPORT EMAIL */}
           <section
             ref={(el) => {
-              sectionRefs.current.support = el;
+              sectionRefs.current.social = el;
             }}
             className="w-full shrink-0 snap-start space-y-6"
           >
-            {/* Social, Tutorial & Support Email */}
             <form
               onSubmit={handleSaveConfig}
               className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-4"
             >
               <div>
-                <h3 className="text-base font-bold text-white">
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Globe className="w-4 h-4 text-cyan-400" />
                   Social Channels, Tutorial Video &amp; Support Email
                 </h3>
                 <p className="text-xs text-slate-400">
@@ -2747,7 +2854,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
                 <div>
                   <label className="block text-slate-300 mb-1">
-                    "How to Use" YouTube Tutorial URL
+                    &quot;How to Use&quot; YouTube Tutorial URL
                   </label>
                   <input
                     type="url"
@@ -2767,14 +2874,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold bg-[#E11D48] hover:bg-[#BE123C] text-white rounded-xl transition-colors"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  {savingConfig ? 'Saving...' : 'Save Social & Support Links'}
+                  {savingConfig ? 'Saving...' : 'Save Social & Tutorial Links'}
                 </button>
               </div>
             </form>
+          </section>
 
-            {/* Support Tickets Queue */}
+          {/* SECTION 15: CREATOR SUPPORT INBOX */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.support = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
             <div className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-3">
-              <h3 className="text-base font-bold text-white">
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <LifeBuoy className="w-4 h-4 text-amber-400" />
                 Creator Support Tickets ({tickets.length})
               </h3>
               {tickets.length === 0 ? (
@@ -2841,6 +2956,88 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </div>
               )}
             </div>
+          </section>
+
+          {/* SECTION 16: WEBSITE MAINTENANCE MODE */}
+          <section
+            ref={(el) => {
+              sectionRefs.current.maintenance = el;
+            }}
+            className="w-full shrink-0 snap-start space-y-6"
+          >
+            <form
+              onSubmit={handleSaveConfig}
+              className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-bold text-white flex items-center gap-2">
+                    <ShieldAlert className="w-4 h-4 text-rose-400" />
+                    Website Maintenance Mode
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Public website ko temporarily band karein ya maintenance notice dikhayein (#admin hamesha khula rahega).
+                  </p>
+                </div>
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-lg ${
+                    draftConfig.maintenanceMode
+                      ? 'bg-rose-500/20 border border-rose-500/40 text-rose-300'
+                      : 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-300'
+                  }`}
+                >
+                  {draftConfig.maintenanceMode ? 'MAINTENANCE ON' : 'SITE LIVE'}
+                </span>
+              </div>
+
+              <div className="p-4 rounded-xl bg-[#0B1220] border border-slate-800 space-y-4">
+                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-bold text-white">
+                      Public Website Maintenance Mode Chalu Karein
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      ON karne par visitors ko sirf maintenance message screen dikhegi.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draftConfig.maintenanceMode)}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, maintenanceMode: e.target.checked }))
+                    }
+                    className="mt-1 accent-rose-600 w-4 h-4 shrink-0"
+                  />
+                </label>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-300 mb-1.5">
+                    Maintenance Notice Message
+                  </label>
+                  <textarea
+                    rows={3}
+                    maxLength={320}
+                    value={draftConfig.maintenanceMessage ?? ''}
+                    onChange={(e) =>
+                      setDraftConfig((c) => ({ ...c, maintenanceMessage: e.target.value }))
+                    }
+                    placeholder="Website maintenance par hai. Kripya kuch samay baad dobara visit karein."
+                    className="w-full px-3.5 py-2.5 text-xs bg-[#131C2E] border border-slate-700 focus:border-rose-500 outline-none rounded-xl text-white resize-none"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 flex justify-end border-t border-slate-800">
+                <button
+                  type="submit"
+                  disabled={savingConfig}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white rounded-xl transition-colors"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingConfig ? 'Saving...' : 'Save Maintenance Settings'}
+                </button>
+              </div>
+            </form>
           </section>
         </div>
       </div>

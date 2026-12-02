@@ -72,7 +72,7 @@ service cloud.firestore {
         'watermarkOpacity', 'watermarkEnabled', 'youtubeUrl', 'facebookUrl', 'telegramUrl',
         'instagramUrl', 'tutorialVideoUrl', 'supportEmail', 'announcementText',
         'aiPhotoScanEnabled', 'mcqStudioEnabled', 'notesStudioEnabled', 'pdfStudioEnabled', 'vviStudioEnabled',
-        'aiPhotoProOnly', 'aiPhotoFreeDailyLimit', 'notesPdfProOnly', 'pdfStudioProOnly', 'vviProRequired',
+        'aiPhotoProOnly', 'aiPhotoFreeDailyLimit', 'freePdfDailyPageLimit', 'notesPdfProOnly', 'pdfStudioProOnly', 'vviProRequired',
         'freeTheme16x9', 'freeTheme9x16', 'freeThemePdf',
         'footerTagline', 'maintenanceMode', 'maintenanceMessage',
         'updatedAt'
@@ -110,6 +110,7 @@ service cloud.firestore {
       (!('vviStudioEnabled' in data) || data.vviStudioEnabled is bool) &&
       (!('aiPhotoProOnly' in data) || data.aiPhotoProOnly is bool) &&
       (!('aiPhotoFreeDailyLimit' in data) || (data.aiPhotoFreeDailyLimit is int && data.aiPhotoFreeDailyLimit >= 1 && data.aiPhotoFreeDailyLimit <= 100)) &&
+      (!('freePdfDailyPageLimit' in data) || (data.freePdfDailyPageLimit is int && data.freePdfDailyPageLimit >= 1 && data.freePdfDailyPageLimit <= 50)) &&
       (!('notesPdfProOnly' in data) || data.notesPdfProOnly is bool) &&
       (!('pdfStudioProOnly' in data) || data.pdfStudioProOnly is bool) &&
       (!('vviProRequired' in data) || data.vviProRequired is bool) &&

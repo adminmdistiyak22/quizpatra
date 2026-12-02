@@ -10,6 +10,7 @@ import {
   Eraser,
   ExternalLink,
   FileDown,
+  History,
   ImagePlus,
   Loader2,
   Maximize2,
@@ -63,7 +64,15 @@ import {
 import { FreePdfLimitError } from '../utils/vectorPdfClient';
 import { parseTheoryTextToNote, TheoryContentType } from '../utils/theoryParser';
 import { BrandThemeSelector } from './BrandThemeSelector';
+import { StudioHistoryPanel } from './StudioHistoryPanel';
 import { VectorNoteSlidePreview } from './VectorNoteSlidePreview';
+import {
+  NotesHistoryItem,
+  buildNotesFingerprint,
+  loadStudioHistory,
+  removeStudioHistoryEntry,
+  saveStudioHistoryEntry,
+} from '../utils/studioHistoryStorage';
 
 interface NotesTopicStudioProps {
   user: User | null;
@@ -126,6 +135,10 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
   const [exportedVideoExt, setExportedVideoExt] = useState('webm');
   const exportAbortRef = useRef<AbortController | null>(null);
   const [proGateAction, setProGateAction] = useState<(() => void) | null>(null);
+  const [notesHistory, setNotesHistory] = useState<NotesHistoryItem[]>([]);
+  const [showNotesHistory, setShowNotesHistory] = useState(false);
+  const [downloadingHistoryId, setDownloadingHistoryId] = useState<string | null>(null);
+  const [activeHistoryId, setActiveHistoryId] = useState<string | null>(null);
 
   // Fullscreen Live Teaching Board
   const [liveBoardOpen, setLiveBoardOpen] = useState(false);
@@ -199,6 +212,45 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
   useEffect(() => {
     setUsedScansToday(getUsedFreeAiScansToday(user?.uid));
   }, [user?.uid]);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadStudioHistory('notes').then((list) => {
+      if (!cancelled) setNotesHistory(list);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const recordNotesHistorySnapshot = async (
+    targetNote: TopicNoteDocument,
+    targetSettings: StudioSettings,
+    sourceLabel: string
+  ) => {
+    const hasContent = Boolean(
+      targetNote.title.trim() ||
+        targetNote.overview.trim() ||
+        targetNote.sections.length > 0
+    );
+    if (!hasContent) return;
+    const nowIso = new Date().toISOString();
+    const item: NotesHistoryItem = {
+      id: `notes-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: targetNote.title.trim() || targetNote.sections[0]?.heading || 'Untitled Topic Notes',
+      subject: targetNote.subject.trim() || 'Theory & Notes',
+      sectionCount: targetNote.sections.length,
+      source: sourceLabel,
+      fingerprint: buildNotesFingerprint(targetNote),
+      note: targetNote,
+      notesSettings: targetSettings,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    const updated = await saveStudioHistoryEntry('notes', item);
+    setNotesHistory(updated);
+    if (updated[0]) setActiveHistoryId(updated[0].id);
+  };
 
   useEffect(() => {
     if (!photoScanEnabled && inputMode === 'image') {
@@ -288,23 +340,27 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
   };
 
   const applyGeneratedOrParsedNote = (incoming: TopicNoteDocument, sourceLabel: string) => {
+    let nextNote: TopicNoteDocument;
     if (insertMode === 'append' && note.sections.length > 0) {
       const firstNewSlideIndex = buildTopicSlides(note).length;
-      setNote((prev) => ({
-        ...prev,
-        title: prev.title || incoming.title,
-        subject: prev.subject || incoming.subject,
-        overview: prev.overview || incoming.overview,
-        sections: [...prev.sections, ...incoming.sections],
-        examTip: prev.examTip || incoming.examTip,
-      }));
+      nextNote = {
+        ...note,
+        title: note.title || incoming.title,
+        subject: note.subject || incoming.subject,
+        overview: note.overview || incoming.overview,
+        sections: [...note.sections, ...incoming.sections],
+        examTip: note.examTip || incoming.examTip,
+      };
+      setNote(nextNote);
       setSlideIndex(firstNewSlideIndex);
     } else {
-      setNote(incoming);
+      nextNote = incoming;
+      setNote(nextNote);
       setSlideIndex(0);
     }
     setInputMode('edit');
     setLeftTab('content');
+    void recordNotesHistorySnapshot(nextNote, notesSettings, sourceLabel);
     onNotify(
       'success',
       `${sourceLabel}: ${incoming.sections.length} section preview & PDF ke liye taiyar hain!`
@@ -323,6 +379,7 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
   };
 
   const handleGenerateNotes = async (fromTextTabPrompt?: string) => {
+    if (generatingNotes) return;
     const effectivePrompt = (fromTextTabPrompt ?? topicPrompt).trim();
     const isFromImageMode = fromTextTabPrompt === undefined;
     if (!photoScanEnabled) {
@@ -418,6 +475,7 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
   };
 
   const handleDownloadNotesPdf = async (overrideFreeTheme = false) => {
+    if (exportingPdf) return;
     if (!hasNoteBody) {
       onNotify('info', 'Pehle Theory & Notes content add karein ya Sample Topic load karein.');
       return;
@@ -451,14 +509,18 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
       a.href = url;
       const slug = (note.title || 'study-notes').toLowerCase().replace(/[^a-z0-9]+/g, '-');
       a.download = `${slug}-typed-notes.pdf`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
       onTrackExport();
+      void recordNotesHistorySnapshot(note, effectiveSettings, 'PDF Export');
       if (!isProActive) {
-        const left = getRemainingFreePdfPagesToday(user?.uid);
+        const pdfLimit = Math.max(1, Math.min(50, Math.round(Number(appConfig.freePdfDailyPageLimit) || 3)));
+        const left = getRemainingFreePdfPagesToday(user?.uid, pdfLimit);
         onNotify(
           'success',
-          `High-Quality DTP Typed Notes PDF download ho gayi! (Aaj ${left}/3 Free PDF page bache hain)`
+          `High-Quality DTP Typed Notes PDF download ho gayi! (Aaj ${left}/${pdfLimit} Free PDF page bache hain)`
         );
       } else {
         onNotify('success', 'High-Quality DTP Typed Notes PDF download ho gayi!');
@@ -468,14 +530,96 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
         onNotify('info', err.message);
         onOpenPlans();
       } else {
-        onNotify('error', 'Notes PDF banane me problem aayi.');
+        onNotify('error', (err as Error).message || 'Notes PDF banane me problem aayi.');
       }
     } finally {
       setExportingPdf(false);
     }
   };
 
+  const handleLoadHistoryItem = (id: string) => {
+    const found = notesHistory.find((h) => h.id === id);
+    if (!found) return;
+    setAutoPlaying(false);
+    setNote(found.note);
+    setNotesSettings(found.notesSettings);
+    setSlideIndex(0);
+    setLeftTab('content');
+    setInputMode('edit');
+    setActiveHistoryId(found.id);
+    setShowNotesHistory(false);
+    onNotify('success', `"${found.title}" History se load ho gaya!`);
+  };
+
+  const handleDownloadHistoryPdf = async (id: string) => {
+    if (downloadingHistoryId) return;
+    const found = notesHistory.find((h) => h.id === id);
+    if (!found) return;
+    if (!isProActive && notesPdfProOnly) {
+      onNotify('info', 'High-Quality Notes PDF download abhi Pro Plan ke liye reserved hai.');
+      onOpenPlans();
+      return;
+    }
+    const itemUsesProTheme = Boolean(
+      found.notesSettings.customBgUrl ||
+        found.notesSettings.themeId === 'custom-brand' ||
+        THEME_PRESETS.find((t) => t.id === found.notesSettings.themeId)?.tier === 'pro'
+    );
+    const effectiveSettings =
+      !isProActive && itemUsesProTheme
+        ? { ...found.notesSettings, themeId: 'classic-slate', customBgUrl: '' }
+        : found.notesSettings;
+
+    setDownloadingHistoryId(id);
+    try {
+      const blob = await generateNotesPdfBlob({
+        note: found.note,
+        settings: effectiveSettings,
+        appConfig,
+        isProActive,
+        userId: user?.uid,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const slug = (found.note.title || 'study-notes').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      a.download = `${slug}-typed-notes.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      onTrackExport();
+      if (!isProActive) {
+        const pdfLimit = Math.max(1, Math.min(50, Math.round(Number(appConfig.freePdfDailyPageLimit) || 3)));
+        const left = getRemainingFreePdfPagesToday(user?.uid, pdfLimit);
+        onNotify(
+          'success',
+          `Notes PDF History se download ho gayi! (Aaj ${left}/${pdfLimit} Free PDF page bache hain)`
+        );
+      } else {
+        onNotify('success', 'Notes PDF History se download ho gayi!');
+      }
+    } catch (err) {
+      if (err instanceof FreePdfLimitError) {
+        onNotify('info', err.message);
+        onOpenPlans();
+      } else {
+        onNotify('error', (err as Error).message || 'Notes PDF banane me problem aayi.');
+      }
+    } finally {
+      setDownloadingHistoryId(null);
+    }
+  };
+
+  const handleDeleteHistoryItem = async (id: string) => {
+    const updated = await removeStudioHistoryEntry('notes', id);
+    setNotesHistory(updated);
+    if (activeHistoryId === id) setActiveHistoryId(null);
+    onNotify('info', 'History entry delete ho gayi.');
+  };
+
   const handleExportNotesVideo = async (overrideFreeTheme = false) => {
+    if (exportingVideo) return;
     if (slides.length === 0) {
       onNotify('info', 'Pehle notes sections add karein.');
       return;
@@ -517,10 +661,11 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
       setExportedVideoUrl(url);
       setExportedVideoExt(extension);
       onTrackExport();
+      void recordNotesHistorySnapshot(note, effectiveSettings, 'Video Export');
       onNotify('success', 'Topic Teaching Video taiyar hai! Download karein.');
     } catch (err) {
       if ((err as Error).message !== 'Video export cancelled') {
-        onNotify('error', 'Video export karne me dikkat aayi.');
+        onNotify('error', (err as Error).message || 'Video export karne me dikkat aayi.');
       }
     } finally {
       setExportingVideo(false);
@@ -660,6 +805,11 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
     const inkC = inkCanvasRef.current;
     if (!slideC || !inkC) return;
 
+    if (typeof MediaRecorder === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
+      onNotify('error', 'Aapka browser Live Recording support nahi karta. Chrome ya Edge try karein.');
+      return;
+    }
+
     const comp = document.createElement('canvas');
     comp.width = slideC.width;
     comp.height = slideC.height;
@@ -669,7 +819,12 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
     comp.style.opacity = '0.01';
     comp.style.pointerEvents = 'none';
     document.body.appendChild(comp);
-    const compCtx = comp.getContext('2d')!;
+    const compCtx = comp.getContext('2d');
+    if (!compCtx) {
+      comp.remove();
+      onNotify('error', 'Live canvas initialize nahi ho paya.');
+      return;
+    }
 
     const drawLoop = () => {
       compCtx.clearRect(0, 0, comp.width, comp.height);
@@ -692,29 +847,64 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
     }
 
     const stream = new MediaStream(tracks);
-    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
-      ? 'video/webm;codecs=vp8,opus'
-      : MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
-      ? 'video/webm;codecs=vp8'
-      : 'video/webm';
-    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 3500000 });
+    const mimeCandidates = [
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=vp8',
+      'video/webm',
+      'video/mp4',
+    ];
+    const selectedMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+    let rec: MediaRecorder;
+    try {
+      rec = selectedMime
+        ? new MediaRecorder(stream, { mimeType: selectedMime, videoBitsPerSecond: 3500000 })
+        : new MediaRecorder(stream);
+    } catch {
+      try {
+        rec = new MediaRecorder(stream);
+      } catch {
+        if (liveAnimRef.current) cancelAnimationFrame(liveAnimRef.current);
+        micStream?.getTracks().forEach((t) => t.stop());
+        videoStream.getVideoTracks().forEach((t) => t.stop());
+        comp.remove();
+        onNotify('error', 'Video recorder start nahi ho paya.');
+        return;
+      }
+    }
     const chunks: BlobPart[] = [];
     rec.ondataavailable = (ev) => {
       if (ev.data.size > 0) chunks.push(ev.data);
+    };
+    rec.onerror = () => {
+      if (liveAnimRef.current) cancelAnimationFrame(liveAnimRef.current);
+      micStream?.getTracks().forEach((t) => t.stop());
+      videoStream.getVideoTracks().forEach((t) => t.stop());
+      comp.remove();
+      setLiveRecording(false);
+      onNotify('error', 'Live recording me error aaya. Dobara try karein.');
     };
     rec.onstop = () => {
       if (liveAnimRef.current) cancelAnimationFrame(liveAnimRef.current);
       micStream?.getTracks().forEach((t) => t.stop());
       videoStream.getVideoTracks().forEach((t) => t.stop());
       comp.remove();
-      const blob = new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+      const finalMime = rec.mimeType || selectedMime || 'video/webm';
+      const blob = new Blob(chunks, { type: finalMime });
+      if (!blob.size) {
+        onNotify('error', 'Live recording empty rahi. Thodi der record karke dubara save karein.');
+        return;
+      }
+      const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${(note.title || 'topic-class').replace(/[^a-zA-Z0-9_-]+/g, '-')}.webm`;
+      a.download = `${(note.title || 'topic-class').replace(/[^a-zA-Z0-9_-]+/g, '-')}.${ext}`;
+      document.body.appendChild(a);
       a.click();
-      URL.revokeObjectURL(url);
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
       onTrackExport();
+      void recordNotesHistorySnapshot(note, notesSettings, 'Live Class');
       onNotify('success', 'Topic Live Class video download ho gaya!');
     };
 
@@ -742,6 +932,18 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowNotesHistory((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              showNotesHistory
+                ? 'bg-indigo-600 text-white border-indigo-600'
+                : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-indigo-500'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            History ({notesHistory.length})
+          </button>
           {!isProActive && (
             <button
               type="button"
@@ -762,6 +964,34 @@ export const NotesTopicStudio: React.FC<NotesTopicStudioProps> = ({
           </button>
         </div>
       </div>
+
+      {showNotesHistory && (
+        <StudioHistoryPanel
+          title="Saved Theory & Notes History"
+          subtitle="Website band hone ya naya topic banane par bhi aapka purana kaam yahan surakshit rehta hai — kabhi bhi Load karein ya Typed PDF download karein."
+          items={notesHistory.map((item) => ({
+            id: item.id,
+            title: item.title,
+            metaLine: `${item.subject} · ${item.sectionCount} Sections`,
+            source: item.source,
+            updatedAt: item.updatedAt,
+            isActive: activeHistoryId === item.id,
+          }))}
+          emptyText="Abhi tak Theory & Notes me koi history save nahi hai. Naya note generate karein, paste karein, PDF export karein ya 'Save Current' par click karein."
+          canSaveCurrent={hasNoteBody}
+          onSaveCurrent={() => {
+            void recordNotesHistorySnapshot(note, notesSettings, 'Manual Save').then(() => {
+              onNotify('success', 'Current Theory & Notes History me save ho gaya!');
+            });
+          }}
+          onClose={() => setShowNotesHistory(false)}
+          onLoadItem={handleLoadHistoryItem}
+          onDownloadItem={(id) => void handleDownloadHistoryPdf(id)}
+          downloadLabel="Download PDF"
+          downloadingId={downloadingHistoryId}
+          onDeleteItem={(id) => void handleDeleteHistoryItem(id)}
+        />
+      )}
 
       {/* Main Two-Zone Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">

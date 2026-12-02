@@ -290,40 +290,55 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
     setGenerating(true);
     try {
       const controller = new AbortController();
-      const timeoutMs = safeCount > 25 ? 70000 : 45000;
+      const timeoutMs = safeCount > 25 ? 125000 : 100000;
       const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (user) {
-        try {
-          const idToken = await user.getIdToken();
-          if (idToken) {
-            headers.Authorization = `Bearer ${idToken}`;
+      const payloadBody = JSON.stringify({
+        board,
+        classLevel,
+        subject,
+        chapter: isAllChapters ? '' : chapterInput.trim(),
+        isAllChapters,
+        count: safeCount,
+        questionTypes: typesToSend,
+        medium: showMediumSelector ? medium : 'auto',
+        excludeQuestions,
+        variationSeed: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      });
+
+      const buildVviHeaders = async (forceRefresh = false): Promise<Record<string, string>> => {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (user) {
+          try {
+            const idToken = await user.getIdToken(forceRefresh);
+            if (idToken) {
+              headers.Authorization = `Bearer ${idToken}`;
+            }
+          } catch {
+            // Proceed; server enforces auth when vviProRequired is active
           }
-        } catch {
-          // Proceed; server enforces auth when vviProRequired is active
         }
-      }
+        return headers;
+      };
 
       let res: Response;
       try {
+        let headers = await buildVviHeaders(false);
         res = await fetch('/api/generate-vvi-questions', {
           method: 'POST',
           headers,
-          body: JSON.stringify({
-            board,
-            classLevel,
-            subject,
-            chapter: isAllChapters ? '' : chapterInput.trim(),
-            isAllChapters,
-            count: safeCount,
-            questionTypes: typesToSend,
-            medium: showMediumSelector ? medium : 'auto',
-            excludeQuestions,
-            variationSeed: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          }),
+          body: payloadBody,
           signal: controller.signal,
         });
+        if (res.status === 401 && user) {
+          headers = await buildVviHeaders(true);
+          res = await fetch('/api/generate-vvi-questions', {
+            method: 'POST',
+            headers,
+            body: payloadBody,
+            signal: controller.signal,
+          });
+        }
       } finally {
         window.clearTimeout(timer);
       }

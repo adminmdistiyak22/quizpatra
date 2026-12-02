@@ -38,6 +38,7 @@
         "vviStudioEnabled": { "type": "boolean", "description": "Enable or disable Board VVI / PYQ studio tab" },
         "aiPhotoProOnly": { "type": "boolean", "description": "Restrict AI Photo Scan exclusively to Pro plan users" },
         "aiPhotoFreeDailyLimit": { "type": "number", "description": "Daily AI Photo Scan limit for free users (1 to 100)" },
+        "freePdfDailyPageLimit": { "type": "number", "description": "Daily free PDF page limit across studios for free users (1 to 50)" },
         "notesPdfProOnly": { "type": "boolean", "description": "Restrict high-quality Topic Notes PDF download to Pro plan users" },
         "pdfStudioProOnly": { "type": "boolean", "description": "Restrict PDF Studio PDF download to Pro plan users" },
         "vviProRequired": { "type": "boolean", "description": "Require Board VVI Pro Plan credits for Board VVI / PYQ" },
