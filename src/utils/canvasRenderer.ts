@@ -1538,47 +1538,59 @@ export async function compressImageDataUrl(
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file'));
       img.onload = () => {
-        const scale = Math.min(1, maxWidth / img.width);
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d')!;
-        ctx.drawImage(img, 0, 0, w, h);
-
         const hasAlphaType =
           file.type === 'image/png' ||
           file.type === 'image/webp' ||
           file.type === 'image/svg+xml';
 
-        if (hasAlphaType && maxWidth <= 500) {
-          const pngUrl = canvas.toDataURL('image/png');
-          if (pngUrl.length <= maxBytesTarget) {
-            resolve(pngUrl);
-            return;
-          }
-          let webpQuality = 0.88;
-          let webpOut = canvas.toDataURL('image/webp', webpQuality);
-          if (webpOut.startsWith('data:image/webp')) {
-            while (webpOut.length > maxBytesTarget && webpQuality > 0.35) {
-              webpQuality -= 0.1;
-              webpOut = canvas.toDataURL('image/webp', webpQuality);
-            }
-            if (webpOut.length <= maxBytesTarget) {
-              resolve(webpOut);
+        let curMaxWidth = maxWidth;
+        let lastOut = '';
+
+        for (let pass = 0; pass < 6; pass++) {
+          const scale = Math.min(1, curMaxWidth / img.width);
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d')!;
+          ctx.drawImage(img, 0, 0, w, h);
+
+          if (pass === 0 && hasAlphaType && maxWidth <= 500) {
+            const pngUrl = canvas.toDataURL('image/png');
+            if (pngUrl.length <= maxBytesTarget) {
+              resolve(pngUrl);
               return;
             }
+            let webpQuality = 0.88;
+            let webpOut = canvas.toDataURL('image/webp', webpQuality);
+            if (webpOut.startsWith('data:image/webp')) {
+              while (webpOut.length > maxBytesTarget && webpQuality > 0.35) {
+                webpQuality -= 0.1;
+                webpOut = canvas.toDataURL('image/webp', webpQuality);
+              }
+              if (webpOut.length <= maxBytesTarget) {
+                resolve(webpOut);
+                return;
+              }
+            }
           }
+
+          let quality = pass === 0 ? 0.84 : 0.72;
+          let out = canvas.toDataURL('image/jpeg', quality);
+          while (out.length > maxBytesTarget && quality > 0.36) {
+            quality -= 0.12;
+            out = canvas.toDataURL('image/jpeg', quality);
+          }
+          lastOut = out;
+          if (out.length <= maxBytesTarget || Math.max(w, h) <= 220) {
+            resolve(out);
+            return;
+          }
+          curMaxWidth = Math.max(200, Math.round(w * 0.76));
         }
 
-        let quality = 0.82;
-        let out = canvas.toDataURL('image/jpeg', quality);
-        while (out.length > maxBytesTarget && quality > 0.35) {
-          quality -= 0.1;
-          out = canvas.toDataURL('image/jpeg', quality);
-        }
-        resolve(out);
+        resolve(lastOut);
       };
       img.src = String(reader.result);
     };

@@ -453,8 +453,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }).catch(() => {});
       setDirtyConfig(false);
       onNotify('success', 'Settings, Branding, Share Preview & Links live update ho gaye!');
-    } catch {
-      onNotify('error', 'Settings save karne me problem aayi.');
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes('QR_IMAGE_TOO_LARGE')) {
+        onNotify('error', 'UPI QR scanner image bahut badi hai. Chhoti QR photo upload karein.');
+      } else if (raw.includes('CONFIG_DOC_TOO_LARGE') || raw.includes('exceeds the maximum')) {
+        onNotify('error', 'Uploaded images ka total size zyada ho gaya hai. Ek image chhoti karein.');
+      } else if (raw.includes('permission') || raw.includes('PERMISSION_DENIED')) {
+        onNotify('error', 'Admin permission error: Admin Gmail se dobara login karke try karein.');
+      } else {
+        onNotify('error', 'Settings save karne me problem aayi.');
+      }
     } finally {
       setSavingConfig(false);
     }
@@ -464,7 +473,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await compressImageDataUrl(file, 720, 260000);
+      const dataUrl = await compressImageDataUrl(file, 640, 220000);
       setDraftConfig((c) => ({ ...c, upiQrUrl: dataUrl }));
       onNotify('info', 'UPI QR image ready — save dabakar live karein.');
     } catch {

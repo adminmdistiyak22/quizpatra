@@ -254,6 +254,39 @@ export type BoardSubject =
 
 export type BoardLanguageMedium = 'auto' | 'english' | 'hindi' | 'bilingual';
 
+export type BoardVviOutputMode = 'only_question' | 'question_answer';
+
+export interface BoardVviAnswer {
+  kyaHai: string;
+  kaiseHotaHai: string[];
+  exampleOrFormula: string;
+  mainKeyword?: string;
+  formulaText?: string;
+  exampleText?: string;
+  samjhoText?: string;
+  needsDiagram?: boolean;
+  diagramTitle?: string;
+  diagramSvg?: string;
+  diagramHighlightPart?: string;
+}
+
+export interface SolvedQuestionItem {
+  id: string;
+  questionNumber: number;
+  detectedSubject: string;
+  questionSummary: string;
+  answer: BoardVviAnswer;
+}
+
+export interface SolvedQuestionResult {
+  id: string;
+  detectedSubject: string;
+  questionSummary: string;
+  answer: BoardVviAnswer;
+  items?: SolvedQuestionItem[];
+  createdAtIso: string;
+}
+
 export interface BoardVviQuestion {
   id: string;
   questionNumber: number;
@@ -265,6 +298,7 @@ export interface BoardVviQuestion {
     C: string;
     D: string;
   };
+  answer?: BoardVviAnswer;
   marks: string;
   chancePercent: number;
   chanceLabel: string;
@@ -281,6 +315,7 @@ export interface BoardVviPaper {
   isAllChapters: boolean;
   totalMarks: string;
   medium: BoardLanguageMedium;
+  outputMode?: BoardVviOutputMode;
   questions: BoardVviQuestion[];
   generatedAtIso: string;
 }

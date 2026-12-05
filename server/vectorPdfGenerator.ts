@@ -3,6 +3,8 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { sanitizeSvgDiagram } from './svgDiagramHelper.ts';
+import { drawSanitizedSvgInPdf } from './svgToPdfKit.ts';
 
 export type VectorPdfLayoutMode = '1col' | '2col';
 export type VectorPdfColorTheme = 'indigo' | 'classic' | 'emerald' | 'crimson';
@@ -15,6 +17,20 @@ export interface VectorPdfHeadingBlock {
   text: string;
   align: 'left' | 'center';
   pageBreakBefore?: boolean;
+}
+
+export interface VectorPdfVviAnswer {
+  kyaHai: string;
+  kaiseHotaHai: string[];
+  exampleOrFormula: string;
+  mainKeyword?: string;
+  formulaText?: string;
+  exampleText?: string;
+  samjhoText?: string;
+  needsDiagram?: boolean;
+  diagramTitle?: string;
+  diagramSvg?: string;
+  diagramHighlightPart?: string;
 }
 
 export interface VectorPdfTextBlock {
@@ -30,6 +46,7 @@ export interface VectorPdfTextBlock {
   questionTypeLabel?: string;
   chanceLabel?: string;
   reason2027?: string;
+  vviAnswer?: VectorPdfVviAnswer;
   pageBreakBefore?: boolean;
 }
 
@@ -49,6 +66,7 @@ export interface VectorPdfMcqBlock {
   questionTypeLabel?: string;
   chanceLabel?: string;
   reason2027?: string;
+  vviAnswer?: VectorPdfVviAnswer;
   pageBreakBefore?: boolean;
 }
 
@@ -115,6 +133,8 @@ type FontKey = 'sans' | 'sansBold' | 'deva' | 'devaBold' | 'math' | 'urdu' | 'ur
 interface TextRun {
   text: string;
   font: FontKey;
+  color?: string;
+  highlightBg?: string;
 }
 
 interface PdfKitFontWrapper {
@@ -611,6 +631,12 @@ function drawMixedLine(
     if (!r.text) continue;
     doc.font(r.font).fontSize(fontSize);
     const w = doc.widthOfString(r.text);
+    if (r.highlightBg) {
+      doc.save();
+      doc.roundedRect(curX - 1, y - 0.8, w + 2, fontSize + 3.2, 2).fill(r.highlightBg);
+      doc.restore();
+    }
+    doc.fillColor(r.color || color);
     // Slight baseline compensation keeps Devanagari shirorekha aligned cleanly with Latin cap-height
     const yOffset = r.font.startsWith('deva') ? -0.4 : 0;
     doc.text(r.text, curX, y + yOffset, { lineBreak: false });
@@ -644,6 +670,445 @@ function drawMixedParagraph(
     y += effLineH;
   }
   return y;
+}
+
+interface StyledSegment {
+  text: string;
+  bold?: boolean;
+  color?: string;
+  highlightBg?: string;
+}
+
+function isCombiningOrVirama(ch: string | undefined): boolean {
+  if (!ch) return false;
+  const cp = ch.codePointAt(0) ?? 0;
+  return (
+    cp === 0x094d ||
+    (cp >= 0x0900 && cp <= 0x0903) ||
+    (cp >= 0x093a && cp <= 0x094f) ||
+    (cp >= 0x0951 && cp <= 0x0957) ||
+    (cp >= 0x0962 && cp <= 0x0963) ||
+    (cp >= 0x0300 && cp <= 0x036f)
+  );
+}
+
+function isWordBoundarySafe(text: string, start: number, end: number): boolean {
+  if (start > 0) {
+    const prev = text[start - 1];
+    const curr = text[start];
+    if (prev === '\u094d' || isCombiningOrVirama(curr)) return false;
+    if (/[A-Za-z0-9\u0900-\u097f]/.test(prev) && /[A-Za-z0-9\u0900-\u097f]/.test(curr)) {
+      return false;
+    }
+  }
+  if (end < text.length) {
+    const last = text[end - 1];
+    const next = text[end];
+    if (last === '\u094d' || isCombiningOrVirama(next)) return false;
+    if (/[A-Za-z0-9\u0900-\u097f]/.test(last) && /[A-Za-z0-9\u0900-\u097f]/.test(next)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function splitTextWithKeywordHighlight(
+  text: string,
+  keyword: string | undefined,
+  bold: boolean,
+  color: string,
+  highlightBg: string
+): { segments: StyledSegment[]; matched: boolean } {
+  const cleanText = sanitizePdfText(text);
+  const cleanKey = sanitizePdfText(keyword || '').trim();
+  if (!cleanText) return { segments: [], matched: false };
+  if (!cleanKey || cleanKey.length < 2) {
+    return { segments: [{ text: cleanText, bold, color }], matched: false };
+  }
+
+  const lowerText = cleanText.toLowerCase();
+  const lowerKey = cleanKey.toLowerCase();
+  const segments: StyledSegment[] = [];
+  let cursor = 0;
+  let searchFrom = 0;
+  let matched = false;
+
+  while (searchFrom < cleanText.length) {
+    const idx = lowerText.indexOf(lowerKey, searchFrom);
+    if (idx === -1) {
+      if (cursor < cleanText.length) {
+        segments.push({ text: cleanText.slice(cursor), bold, color });
+      }
+      break;
+    }
+    const endIdx = idx + cleanKey.length;
+    if (!isWordBoundarySafe(cleanText, idx, endIdx)) {
+      searchFrom = idx + 1;
+      continue;
+    }
+    if (idx > cursor) {
+      segments.push({ text: cleanText.slice(cursor, idx), bold, color });
+    }
+    segments.push({
+      text: cleanText.slice(idx, endIdx),
+      bold: true,
+      color: '#111827',
+      highlightBg,
+    });
+    matched = true;
+    cursor = endIdx;
+    searchFrom = endIdx;
+  }
+
+  if (!matched && segments.length === 0) {
+    segments.push({ text: cleanText, bold, color });
+  }
+
+  return { segments, matched };
+}
+
+function wrapStyledLineList(
+  doc: PDFKit.PDFDocument,
+  segments: StyledSegment[],
+  maxWidth: number,
+  fontSize: number,
+  fonts: Record<FontKey, PdfKitFontWrapper>
+): TextRun[][] {
+  if (!segments || segments.length === 0) return [];
+
+  const tokens: Array<{
+    text: string;
+    isSpace: boolean;
+    bold: boolean;
+    color?: string;
+    highlightBg?: string;
+  }> = [];
+
+  for (const seg of segments) {
+    const segText = sanitizePdfText(seg.text || '');
+    if (!segText) continue;
+    const parts = segText.split(/(\s+)/).filter((p) => p.length > 0);
+    for (const part of parts) {
+      tokens.push({
+        text: part,
+        isSpace: /^\s+$/.test(part),
+        bold: Boolean(seg.bold),
+        color: seg.color,
+        highlightBg: seg.highlightBg,
+      });
+    }
+  }
+
+  const convertTokensToRuns = (lineTokens: typeof tokens): TextRun[] => {
+    const trimmed = [...lineTokens];
+    while (trimmed.length > 0 && trimmed[trimmed.length - 1].isSpace) {
+      trimmed.pop();
+    }
+    const runs: TextRun[] = [];
+    for (const tok of trimmed) {
+      const sub = segmentRuns(tok.text, tok.bold, fonts);
+      for (const r of sub) {
+        runs.push({
+          ...r,
+          ...(tok.color ? { color: tok.color } : {}),
+          ...(tok.highlightBg ? { highlightBg: tok.highlightBg } : {}),
+        });
+      }
+    }
+    return runs;
+  };
+
+  const lines: TextRun[][] = [];
+  let current: typeof tokens = [];
+
+  for (const tok of tokens) {
+    if (tok.isSpace && current.length === 0) continue;
+    const candidateRuns = convertTokensToRuns([...current, tok]);
+    const candidateW = measureRunsWidth(doc, candidateRuns, fontSize);
+
+    if (candidateW <= maxWidth || current.length === 0) {
+      if (!tok.isSpace && candidateW > maxWidth && current.length === 0) {
+        const splitLines = splitLongWordToFit(doc, tok.text, maxWidth, fontSize, tok.bold, fonts);
+        for (let i = 0; i < splitLines.length; i++) {
+          const decorated = splitLines[i].map((r) => ({
+            ...r,
+            ...(tok.color ? { color: tok.color } : {}),
+            ...(tok.highlightBg ? { highlightBg: tok.highlightBg } : {}),
+          }));
+          if (i < splitLines.length - 1) {
+            lines.push(decorated);
+          } else {
+            current = decorated.map((r) => ({
+              text: r.text,
+              isSpace: false,
+              bold: tok.bold,
+              color: r.color,
+              highlightBg: r.highlightBg,
+            }));
+          }
+        }
+      } else {
+        current.push(tok);
+      }
+    } else {
+      const flushed = convertTokensToRuns(current);
+      if (flushed.length > 0) lines.push(flushed);
+      current = tok.isSpace ? [] : [tok];
+      if (!tok.isSpace) {
+        const singleW = measureRunsWidth(doc, convertTokensToRuns(current), fontSize);
+        if (singleW > maxWidth) {
+          const splitLines = splitLongWordToFit(doc, tok.text, maxWidth, fontSize, tok.bold, fonts);
+          for (let i = 0; i < splitLines.length - 1; i++) {
+            lines.push(
+              splitLines[i].map((r) => ({
+                ...r,
+                ...(tok.color ? { color: r.color } : {}),
+                ...(tok.highlightBg ? { highlightBg: r.highlightBg } : {}),
+              }))
+            );
+          }
+          const tail = splitLines[splitLines.length - 1] || [];
+          current = tail.map((r) => ({
+            text: r.text,
+            isSpace: false,
+            bold: tok.bold,
+            color: tok.color,
+            highlightBg: tok.highlightBg,
+          }));
+        }
+      }
+    }
+  }
+
+  const tailRuns = convertTokensToRuns(current);
+  if (tailRuns.length > 0) {
+    lines.push(tailRuns);
+  }
+  return lines;
+}
+
+interface PreparedVviAnswerBlock {
+  lines: TextRun[][];
+  fontSize: number;
+  lineH: number;
+  textSectionH: number;
+  diagramSvg?: string;
+  diagramHeaderLines: TextRun[][];
+  diagramHeaderLineH: number;
+  diagramAreaH: number;
+  boxH: number;
+}
+
+function prepareVviAnswerBlock(
+  doc: PDFKit.PDFDocument,
+  ans: VectorPdfVviAnswer | undefined,
+  innerW: number,
+  fontSize: number,
+  baseLineHeight: number,
+  fonts: Record<FontKey, PdfKitFontWrapper>
+): PreparedVviAnswerBlock | null {
+  if (!ans || typeof ans !== 'object') return null;
+  const kyaHai = sanitizePdfText(ans.kyaHai || '').trim();
+  const kaiseList = Array.isArray(ans.kaiseHotaHai)
+    ? ans.kaiseHotaHai.map((p) => sanitizePdfText(p || '').trim()).filter(Boolean).slice(0, 6)
+    : [];
+  const mainKeyword = sanitizePdfText(ans.mainKeyword || '').trim();
+  const formulaText = sanitizePdfText(ans.formulaText || '').trim();
+  const exampleText = sanitizePdfText(ans.exampleText || '').trim();
+  const exampleOrFormula = sanitizePdfText(ans.exampleOrFormula || '').trim();
+  const samjhoText = sanitizePdfText(ans.samjhoText || '').trim();
+  const cleanDiagramSvg = ans.needsDiagram && ans.diagramSvg ? sanitizeSvgDiagram(ans.diagramSvg) : '';
+  const diagramTitle = sanitizePdfText(ans.diagramTitle || '').trim();
+  const diagramHighlight = sanitizePdfText(ans.diagramHighlightPart || '').trim();
+
+  const flowingBodyText = [kyaHai, ...kaiseList].filter(Boolean).join(' ');
+
+  if (!flowingBodyText && !formulaText && !exampleText && !exampleOrFormula && !samjhoText && !cleanDiagramSvg) {
+    return null;
+  }
+
+  const YELLOW_BG = '#FEF08A';
+  const BLUE_TEXT = '#1D4ED8';
+  const GREEN_TEXT = '#15803D';
+  const BODY_TEXT = '#1E293B';
+  const maxW = Math.max(80, innerW - 16);
+
+  const lines: TextRun[][] = [];
+  const bodySplit = splitTextWithKeywordHighlight(flowingBodyText, mainKeyword, false, BODY_TEXT, YELLOW_BG);
+
+  // Header line: strictly "Answer:" (never print "Answer: Key:")
+  const headerSegments: StyledSegment[] = [
+    { text: 'Answer:', bold: true, color: '#312E81' },
+  ];
+  lines.push(...wrapStyledLineList(doc, headerSegments, maxW, fontSize, fonts));
+
+  // Single-flow Board-Topper body paragraph (no step headings, no bullets)
+  if (flowingBodyText) {
+    lines.push(...wrapStyledLineList(doc, bodySplit.segments, maxW, fontSize, fonts));
+  }
+
+  // Separate Blue line for Formula / Reaction (if present)
+  if (formulaText) {
+    lines.push(
+      ...wrapStyledLineList(
+        doc,
+        [{ text: `Formula: ${formulaText}`, bold: true, color: BLUE_TEXT }],
+        maxW,
+        fontSize,
+        fonts
+      )
+    );
+  }
+
+  // Separate Green 1-line Example (if present)
+  if (exampleText) {
+    lines.push(
+      ...wrapStyledLineList(
+        doc,
+        [{ text: `Example: ${exampleText}`, bold: true, color: GREEN_TEXT }],
+        maxW,
+        fontSize,
+        fonts
+      )
+    );
+  } else if (!formulaText && exampleOrFormula) {
+    lines.push(
+      ...wrapStyledLineList(
+        doc,
+        [{ text: exampleOrFormula, bold: true, color: GREEN_TEXT }],
+        maxW,
+        fontSize,
+        fonts
+      )
+    );
+  }
+
+  // Single-line "Samjho:" for symbols / units / Greek letters / hard words used in the answer
+  if (samjhoText) {
+    lines.push(
+      ...wrapStyledLineList(
+        doc,
+        [
+          { text: 'Samjho: ', bold: true, color: '#0F172A' },
+          { text: samjhoText, bold: false, color: '#475569' },
+        ],
+        maxW,
+        Math.max(7.6, fontSize - 0.6),
+        fonts
+      )
+    );
+  }
+
+  if (lines.length === 0 && !cleanDiagramSvg) return null;
+  const lineH = getEffectiveLineHeight(lines, baseLineHeight);
+  const textSectionH = lines.length * lineH;
+
+  let diagramHeaderLines: TextRun[][] = [];
+  let diagramHeaderLineH = baseLineHeight * 0.9;
+  let diagramAreaH = 0;
+  if (cleanDiagramSvg) {
+    const headerText = [
+      `Figure / Diagram${diagramTitle ? `: ${diagramTitle}` : ''}`,
+      diagramHighlight ? `  [${diagramHighlight}]` : '',
+    ]
+      .filter(Boolean)
+      .join('');
+    diagramHeaderLines = wrapStyledLineList(
+      doc,
+      [{ text: headerText, bold: true, color: '#3730A3' }],
+      maxW,
+      Math.max(7.6, fontSize - 0.8),
+      fonts
+    );
+    diagramHeaderLineH = getEffectiveLineHeight(diagramHeaderLines, baseLineHeight * 0.92);
+    diagramAreaH = 132;
+  }
+
+  const diagramTotalH = cleanDiagramSvg
+    ? 6 + diagramHeaderLines.length * diagramHeaderLineH + 4 + diagramAreaH
+    : 0;
+  const boxH = textSectionH + diagramTotalH + 12;
+  return {
+    lines,
+    fontSize,
+    lineH,
+    textSectionH,
+    ...(cleanDiagramSvg ? { diagramSvg: cleanDiagramSvg } : {}),
+    diagramHeaderLines,
+    diagramHeaderLineH,
+    diagramAreaH,
+    boxH,
+  };
+}
+
+function drawPreparedVviAnswerBox(
+  pdfDoc: PDFKit.PDFDocument,
+  vviAnsBlock: PreparedVviAnswerBlock,
+  boxX: number,
+  curY: number,
+  innerW: number,
+  fonts: Record<FontKey, PdfKitFontWrapper>
+): void {
+  pdfDoc.save();
+  pdfDoc.roundedRect(boxX, curY, innerW, vviAnsBlock.boxH, 4).fillAndStroke('#FFFFFF', '#CBD5E1');
+  pdfDoc.rect(boxX, curY, 2.5, vviAnsBlock.boxH).fill('#4F46E5');
+  pdfDoc.restore();
+
+  let innerY = curY + 5;
+  if (vviAnsBlock.lines.length > 0) {
+    innerY = drawMixedParagraph(
+      pdfDoc,
+      vviAnsBlock.lines,
+      boxX + 8,
+      innerY,
+      vviAnsBlock.fontSize,
+      vviAnsBlock.lineH,
+      '#1E293B',
+      'left',
+      innerW - 16,
+      fonts
+    );
+  }
+
+  if (vviAnsBlock.diagramSvg) {
+    innerY += 4;
+    if (vviAnsBlock.diagramHeaderLines.length > 0) {
+      innerY = drawMixedParagraph(
+        pdfDoc,
+        vviAnsBlock.diagramHeaderLines,
+        boxX + 8,
+        innerY,
+        Math.max(7.6, vviAnsBlock.fontSize - 0.8),
+        vviAnsBlock.diagramHeaderLineH,
+        '#3730A3',
+        'left',
+        innerW - 16,
+        fonts
+      );
+      innerY += 2;
+    }
+
+    const diagBoxW = Math.min(innerW - 16, 290);
+    const diagBoxX = boxX + (innerW - diagBoxW) / 2;
+    pdfDoc.save();
+    pdfDoc
+      .roundedRect(diagBoxX, innerY, diagBoxW, vviAnsBlock.diagramAreaH, 4)
+      .fillAndStroke('#FFFFFF', '#E2E8F0');
+    pdfDoc.restore();
+
+    drawSanitizedSvgInPdf(
+      pdfDoc,
+      vviAnsBlock.diagramSvg,
+      diagBoxX + 4,
+      innerY + 4,
+      diagBoxW - 8,
+      vviAnsBlock.diagramAreaH - 8,
+      (labelTxt, lx, ly, lSize, lBold, lColor, lAlign) => {
+        const runs = segmentRuns(labelTxt, lBold, fonts);
+        drawMixedLine(pdfDoc, runs, lx, ly, lSize, lColor, lAlign, 140, fonts);
+      }
+    );
+  }
 }
 
 const MAX_PDF_IMAGE_BYTES = 6 * 1024 * 1024;
@@ -1203,6 +1668,14 @@ export async function buildVectorPdfResult(params: {
         : [];
       const reasonLineH = getEffectiveLineHeight(reasonLines, typo.smallLine);
       const reasonBoxH = reasonLines.length > 0 ? reasonLines.length * reasonLineH + 8 : 0;
+      const vviAnsBlock = prepareVviAnswerBlock(
+        pdfDoc,
+        block.vviAnswer,
+        innerW,
+        typo.optionSize,
+        typo.optionLine,
+        fonts
+      );
 
       let cardH = cardPadY * 2;
       const tagStripH = hasVviTagStrip ? typo.smallLine + 8 : 0;
@@ -1219,6 +1692,7 @@ export async function buildVectorPdfResult(params: {
       const calloutBoxH =
         calloutLines.length > 0 ? calloutLines.length * calloutLineH + 10 : 0;
       if (calloutBoxH > 0) cardH += calloutBoxH + 4;
+      if (vviAnsBlock) cardH += vviAnsBlock.boxH + 5;
       if (reasonBoxH > 0) cardH += reasonBoxH + 4;
 
       if (cardH <= maxContentY - curPageStartY) {
@@ -1389,6 +1863,16 @@ export async function buildVectorPdfResult(params: {
         curY += calloutBoxH + 4;
       }
 
+      if (vviAnsBlock) {
+        if (curY + vviAnsBlock.boxH > maxContentY) {
+          advanceToNextColumnOrPage(false);
+          curY = cursorY + 4;
+        }
+        const boxX = getColX(activeCol) + cardPadX;
+        drawPreparedVviAnswerBox(pdfDoc, vviAnsBlock, boxX, curY, innerW, fonts);
+        curY += vviAnsBlock.boxH + 5;
+      }
+
       if (reasonLines.length > 0) {
         if (curY + reasonBoxH > maxContentY) {
           advanceToNextColumnOrPage(false);
@@ -1496,6 +1980,14 @@ export async function buildVectorPdfResult(params: {
         : [];
       const reasonLineH = getEffectiveLineHeight(reasonLines, typo.smallLine);
       const reasonBoxH = reasonLines.length > 0 ? reasonLines.length * reasonLineH + 8 : 0;
+      const vviAnsBlock = prepareVviAnswerBlock(
+        pdfDoc,
+        block.vviAnswer,
+        innerW,
+        typo.optionSize,
+        typo.optionLine,
+        fonts
+      );
 
       let optsHeight = 0;
       let row1H = 0;
@@ -1519,6 +2011,7 @@ export async function buildVectorPdfResult(params: {
         6 +
         optsHeight +
         (showExp ? expBoxH + 6 : 0) +
+        (vviAnsBlock ? vviAnsBlock.boxH + 6 : 0) +
         (reasonBoxH > 0 ? reasonBoxH + 5 : 0);
 
       ensureSpace(cardH, false);
@@ -1673,6 +2166,13 @@ export async function buildVectorPdfResult(params: {
           innerW - 14,
           fonts
         );
+      }
+
+      if (vviAnsBlock) {
+        curY += 5;
+        const boxX = x + cardPadX;
+        drawPreparedVviAnswerBox(pdfDoc, vviAnsBlock, boxX, curY, innerW, fonts);
+        curY += vviAnsBlock.boxH;
       }
 
       if (reasonLines.length > 0) {

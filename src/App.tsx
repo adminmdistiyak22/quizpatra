@@ -25,6 +25,7 @@ import { LivePreviewStage } from './components/LivePreviewStage';
 import { NotesTopicStudio } from './components/NotesTopicStudio';
 import { PdfStudio } from './components/PdfStudio';
 import { PlansView } from './components/PlansView';
+import { QuestionSolverStudio } from './components/QuestionSolverStudio';
 import { QuizEditorPanel } from './components/QuizEditorPanel';
 import { StudioHistoryPanel } from './components/StudioHistoryPanel';
 import {
@@ -96,6 +97,7 @@ type ActiveRoute =
   | { type: 'notes' }
   | { type: 'pdf' }
   | { type: 'vvi' }
+  | { type: 'solver' }
   | { type: 'plans' }
   | { type: 'help' }
   | { type: 'admin' }
@@ -112,6 +114,7 @@ function parseRouteFromLocation(): ActiveRoute {
   if (target === 'notes') return { type: 'notes' };
   if (target === 'pdf') return { type: 'pdf' };
   if (target === 'vvi') return { type: 'vvi' };
+  if (target === 'solver' || target === 'qa') return { type: 'solver' };
   if (target === 'plans') return { type: 'plans' };
   if (target === 'help') return { type: 'help' };
   if (target.startsWith('page/')) {
@@ -126,6 +129,7 @@ function routeToHash(r: ActiveRoute): string {
   if (r.type === 'notes') return '#notes';
   if (r.type === 'pdf') return '#pdf';
   if (r.type === 'vvi') return '#vvi';
+  if (r.type === 'solver') return '#solver';
   if (r.type === 'plans') return '#plans';
   if (r.type === 'help') return '#help';
   if (r.type === 'page') return `#page/${r.slug}`;
@@ -734,6 +738,17 @@ export default function App() {
             )}
             <button
               type="button"
+              onClick={() => setRoute({ type: 'solver' })}
+              className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                route.type === 'solver'
+                  ? 'text-indigo-600 dark:text-indigo-400 border-b-2 border-indigo-600 dark:border-indigo-400'
+                  : ''
+              }`}
+            >
+              Question Answer
+            </button>
+            <button
+              type="button"
               onClick={() => setRoute({ type: 'plans' })}
               className={`hover:text-slate-900 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
                 route.type === 'plans'
@@ -952,13 +967,14 @@ export default function App() {
           </div>
         ) : (
         <>
-        {(route.type === 'studio' || route.type === 'notes' || route.type === 'pdf' || route.type === 'vvi') && (() => {
+        {(route.type === 'studio' || route.type === 'notes' || route.type === 'pdf' || route.type === 'vvi' || route.type === 'solver') && (() => {
           const studioNavItems = [
             mcqEnabled ? { type: 'studio' as const, label: 'MCQ / Quiz' } : null,
             notesEnabled ? { type: 'notes' as const, label: 'Theory & Notes' } : null,
             pdfEnabled ? { type: 'pdf' as const, label: 'PDF Studio' } : null,
             vviEnabled ? { type: 'vvi' as const, label: 'Board VVI / PYQ' } : null,
-          ].filter(Boolean) as { type: 'studio' | 'notes' | 'pdf' | 'vvi'; label: string }[];
+            { type: 'solver' as const, label: 'Question Answer' },
+          ].filter(Boolean) as { type: 'studio' | 'notes' | 'pdf' | 'vvi' | 'solver'; label: string }[];
           const mobileGridClass =
             studioNavItems.length === 3
               ? 'grid grid-cols-3'
@@ -976,7 +992,9 @@ export default function App() {
                       key={item.type}
                       type="button"
                       onClick={() => setRoute({ type: item.type })}
-                      className={`px-2.5 sm:px-4 py-2 text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap truncate text-center ${
+                      className={`${
+                        studioNavItems.length === 5 && idx === 4 ? 'col-span-2 sm:col-span-1 ' : ''
+                      }px-2.5 sm:px-4 py-2 text-xs sm:text-sm font-bold rounded-lg transition-colors whitespace-nowrap truncate text-center ${
                         route.type === item.type
                           ? 'bg-indigo-600 text-white shadow-sm'
                           : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
@@ -1263,6 +1281,16 @@ export default function App() {
               </button>
             </div>
           )
+        )}
+
+        {route.type === 'solver' && (
+          <QuestionSolverStudio
+            appConfig={appConfig}
+            studioSettings={settings}
+            isProActive={proActive}
+            onTrackExport={() => trackDailyMetric('exports')}
+            onNotify={notify}
+          />
         )}
 
         {route.type === 'plans' && (

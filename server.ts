@@ -16,6 +16,7 @@ import {
 import type { UserEntitlement, VerifiedFirebaseUser } from './server/firebaseServerAuth.ts';
 import { buildVectorPdfResult } from './server/vectorPdfGenerator.ts';
 import type { VectorAppConfig, VectorPdfDocumentData } from './server/vectorPdfGenerator.ts';
+import { sanitizeSvgDiagram } from './server/svgDiagramHelper.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -192,28 +193,126 @@ function isTransientAiError(err: unknown): boolean {
   );
 }
 
+const modelDailyExhaustedUntil = new Map<string, number>();
+const modelTransientCooldownUntil = new Map<string, number>();
+
+let nextGeminiSlotMs = 0;
+let geminiPaceChain: Promise<void> = Promise.resolve();
+
+async function acquireGeminiDispatchSlot(minGapMs = 950): Promise<void> {
+  const waitTurn = geminiPaceChain.then(async () => {
+    const now = Date.now();
+    const waitMs = Math.max(0, nextGeminiSlotMs - now);
+    nextGeminiSlotMs = Math.max(now, nextGeminiSlotMs) + minGapMs;
+    if (waitMs > 0) {
+      await sleep(waitMs);
+    }
+  });
+  geminiPaceChain = waitTurn.catch(() => {});
+  await waitTurn;
+}
+
+function parseRetryDelayMs(err: unknown): number {
+  const msg = err instanceof Error ? err.message : String(err);
+  const jsonDelayMatch = msg.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i);
+  if (jsonDelayMatch) {
+    const sec = Number(jsonDelayMatch[1]);
+    if (Number.isFinite(sec) && sec > 0) return Math.round(sec * 1000);
+  }
+  const textDelayMatch = msg.match(/retry in\s+(?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i);
+  if (textDelayMatch) {
+    const h = Number(textDelayMatch[1] || 0);
+    const m = Number(textDelayMatch[2] || 0);
+    const s = Number(textDelayMatch[3] || 0);
+    const totalMs = Math.round((h * 3600 + m * 60 + s) * 1000);
+    if (Number.isFinite(totalMs) && totalMs > 0) return totalMs;
+  }
+  return 0;
+}
+
+function isQuota429Error(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status =
+    typeof err === 'object' && err !== null && 'status' in err
+      ? Number((err as { status?: unknown }).status)
+      : 0;
+  return status === 429 || msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED');
+}
+
+function isDailyQuotaExhaustedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/PerDay|GenerateRequestsPerDay|RequestsPerDay/i.test(msg)) {
+    return true;
+  }
+  if (/limit:\s*(?:0|20)\b/i.test(msg) && !/PerMinute/i.test(msg)) {
+    return true;
+  }
+  const parsedMs = parseRetryDelayMs(err);
+  return parsedMs >= 300_000;
+}
+
+function isModelDailyExhausted(model: string): boolean {
+  return Date.now() < (modelDailyExhaustedUntil.get(model) || 0);
+}
+
+function isModelTransientCoolingDown(model: string): boolean {
+  return Date.now() < (modelTransientCooldownUntil.get(model) || 0);
+}
+
+function recordModelErrorCooldown(model: string, err: unknown): void {
+  if (!isQuota429Error(err)) return;
+  if (isDailyQuotaExhaustedError(err)) {
+    modelDailyExhaustedUntil.set(model, Date.now() + 30 * 60 * 1000);
+    return;
+  }
+  const parsedMs = parseRetryDelayMs(err);
+  const cooldownMs = parsedMs > 0 ? Math.min(15_000, Math.max(2_500, parsedMs)) : 4_000;
+  modelTransientCooldownUntil.set(model, Date.now() + cooldownMs);
+}
+
+function computeRetryWaitMs(err: unknown, defaultMs: number): number {
+  if (!isQuota429Error(err)) return defaultMs;
+  if (isDailyQuotaExhaustedError(err)) return 300;
+  const parsedMs = parseRetryDelayMs(err);
+  if (parsedMs > 0 && parsedMs <= 14_000) {
+    return Math.max(defaultMs, parsedMs + 400);
+  }
+  return Math.max(defaultMs, 3_500);
+}
+
+function selectActiveModelAttempts<T extends { model: string }>(rawAttempts: T[]): T[] {
+  const notDailyExhausted = rawAttempts.filter((a) => !isModelDailyExhausted(a.model));
+  const pool = notDailyExhausted.length > 0 ? notDailyExhausted : rawAttempts;
+  const notCooling = pool.filter((a) => !isModelTransientCoolingDown(a.model));
+  return notCooling.length > 0 ? notCooling : pool;
+}
+
 async function generateWithFastFallback<T>(params: {
   hasImages: boolean;
   run: (model: 'gemini-3.1-flash-lite' | 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel) => Promise<T>;
 }): Promise<T> {
-  const attempts: Array<{
+  const rawAttempts: Array<{
     model: 'gemini-3.1-flash-lite' | 'gemini-4-hydrogen';
     thinkingLevel: ThinkingLevel;
     timeoutMs: number;
     backoffMs: number;
   }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 26000, backoffMs: 600 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 22000, backoffMs: 900 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 28000, backoffMs: 3200 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 24000, backoffMs: 5500 },
+    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, timeoutMs: 24000, backoffMs: 1200 },
     { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, timeoutMs: 26000, backoffMs: 0 },
   ];
+  const attempts = selectActiveModelAttempts(rawAttempts);
 
   let lastError: unknown;
   for (let i = 0; i < attempts.length; i++) {
     const { model, thinkingLevel, timeoutMs, backoffMs } = attempts[i];
     try {
+      await acquireGeminiDispatchSlot(850);
       return await withTimeout(params.run(model, thinkingLevel), timeoutMs, model);
     } catch (err) {
       lastError = err;
+      recordModelErrorCooldown(model, err);
       const status =
         typeof err === 'object' && err !== null && 'status' in err
           ? Number((err as { status?: unknown }).status)
@@ -221,8 +320,13 @@ async function generateWithFastFallback<T>(params: {
       if (i === attempts.length - 1 || status === 403 || status === 401 || !isTransientAiError(err)) {
         throw err;
       }
-      if (backoffMs > 0) {
-        await sleep(backoffMs);
+      const nextAttempt = attempts[i + 1];
+      const waitMs =
+        nextAttempt && nextAttempt.model === model
+          ? computeRetryWaitMs(err, backoffMs)
+          : Math.min(800, backoffMs);
+      if (waitMs > 0) {
+        await sleep(waitMs);
       }
     }
   }
@@ -475,18 +579,93 @@ function normalizeMathUnicode(raw: string): string {
   return text;
 }
 
-function sanitizeImageParts(rawImages: unknown): IncomingImageInput[] {
+const KNOWN_WORD_TYPOS: Array<[RegExp, string]> = [
+  // Unambiguous broken Devanagari virama/repha words
+  [/विदुतचुंबकीय/g, 'विद्युतचुंबकीय'],
+  [/विदुतवाहक/g, 'विद्युतवाहक'],
+  [/विदुतीय/g, 'विद्युतीय'],
+  [/विदुत/g, 'विद्युत'],
+  [/संधारित(?!\s*(?:किया|करता|करते|करती|करने|होता|होती|रखा))/g, 'संधारित्र'],
+  [/वितकरण/g, 'व्यतिकरण'],
+  [/दिषकारी/g, 'दिष्टकारी'],
+  [/टिमनल/g, 'टर्मिनल'],
+  [/परावतरन/g, 'परावर्तन'],
+  [/अपवतरन/g, 'अपवर्तन'],
+  [/परिवतरन/g, 'परिवर्तन'],
+  [/विवतरन/g, 'विवर्तन'],
+  [/प्रकीरनन/g, 'प्रकीर्णन'],
+  // Unambiguous English typos
+  [/\bRefection\b/g, 'Reflection'],
+  [/\brefection\b/g, 'reflection'],
+  [/\bAmplifcation\b/g, 'Amplification'],
+  [/\bamplifcation\b/g, 'amplification'],
+  [/\bRectifer\b/g, 'Rectifier'],
+  [/\brectifer\b/g, 'rectifier'],
+  [/\bDifraction\b/g, 'Diffraction'],
+  [/\bdifraction\b/g, 'diffraction'],
+  [/\bInterferance\b/g, 'Interference'],
+  [/\binterferance\b/g, 'interference'],
+  [/\bCapactance\b/g, 'Capacitance'],
+  [/\bcapactance\b/g, 'capacitance'],
+  [/\bResonence\b/g, 'Resonance'],
+  [/\bresonence\b/g, 'resonance'],
+];
+
+function sanitizeBoardAnswerText(raw: string): string {
+  if (!raw) return '';
+  let out = raw
+    .replace(
+      /^\s*(?:Answer\s*[:\-]?\s*)?(?:\d+[\.\)\-]\s*)?(?:Key\s*:|Kya\s+hai\s*\??|Kaise\s+hota\s+hai\s*\??|Example\s*\/?\s*Formula\s*:?|Definition\s*:?|Explanation\s*:?|Answer\s*:)\s*[:\-]?\s*/i,
+      ''
+    )
+    .replace(/\bAnswer\s*:\s*Key\s*:\s*/gi, '')
+    .trim();
+  for (const [pattern, replacement] of KNOWN_WORD_TYPOS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out.trim();
+}
+
+function sanitizeFormulaText(raw: string): string {
+  const cleaned = raw
+    .replace(/^\s*(?:Formula|Sutra|सूत्र)\s*[:\-]\s*/i, '')
+    .replace(/Φ[₀0]\s*=\s*h\s*[νv][₀0]/g, 'W₀ = hν₀')
+    .trim();
+  if (!cleaned) return '';
+  // Reject bare single/double symbol strings like "λ" or "Φ₀" that aren't actual formulas
+  if (cleaned.length <= 2 && !/[=→⇌0-9]/.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
+}
+
+function sanitizeImageParts(rawImages: unknown, maxImages = 8): IncomingImageInput[] {
   if (!Array.isArray(rawImages)) return [];
   const out: IncomingImageInput[] = [];
-  for (const item of rawImages.slice(0, 8)) {
-    if (!item || typeof item !== 'object') continue;
-    const rawMime = String((item as { mimeType?: unknown }).mimeType || 'image/jpeg').toLowerCase();
-    const mimeType = ALLOWED_IMAGE_MIME.has(rawMime) ? rawMime : 'image/jpeg';
-    let base64 = String((item as { base64?: unknown }).base64 || '').trim();
-    const commaIdx = base64.indexOf(',');
-    if (base64.startsWith('data:') && commaIdx !== -1) {
-      base64 = base64.slice(commaIdx + 1);
+  for (const item of rawImages.slice(0, maxImages)) {
+    let rawMime = 'image/jpeg';
+    let base64 = '';
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const match = trimmed.match(/^data:([^;]+);base64,(.+)$/i);
+      if (match) {
+        rawMime = match[1].toLowerCase();
+        base64 = match[2].trim();
+      } else {
+        base64 = trimmed;
+      }
+    } else if (item && typeof item === 'object') {
+      rawMime = String((item as { mimeType?: unknown }).mimeType || 'image/jpeg').toLowerCase();
+      base64 = String((item as { base64?: unknown }).base64 || '').trim();
+      const commaIdx = base64.indexOf(',');
+      if (base64.startsWith('data:') && commaIdx !== -1) {
+        base64 = base64.slice(commaIdx + 1);
+      }
+    } else {
+      continue;
     }
+    const mimeType = ALLOWED_IMAGE_MIME.has(rawMime) ? rawMime : 'image/jpeg';
     if (!base64 || base64.length > 4_800_000) continue;
     out.push({ mimeType, base64 });
   }
@@ -1479,7 +1658,10 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
     return;
   }
 
-  const serverCfg = await fetchServerAppConfig();
+  const [serverCfg, authUser] = await Promise.all([
+    fetchServerAppConfig(),
+    verifyFirebaseIdToken(req.headers.authorization),
+  ]);
   if (!serverCfg.vviStudioEnabled) {
     res.status(403).json({
       error: 'Board VVI / PYQ Section abhi Admin dwara band kiya gaya hai.',
@@ -1487,9 +1669,6 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
     return;
   }
 
-  const authUser: VerifiedFirebaseUser | null = await verifyFirebaseIdToken(
-    req.headers.authorization
-  );
   let entitlement: UserEntitlement | null = null;
   let lockedUid: string | null = null;
 
@@ -1562,6 +1741,9 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
 
   const mediumRaw = cleanStr(body.medium, 20).toLowerCase();
   const medium = ['auto', 'english', 'hindi', 'bilingual'].includes(mediumRaw) ? mediumRaw : 'auto';
+  const outputMode: 'only_question' | 'question_answer' =
+    body.outputMode === 'question_answer' ? 'question_answer' : 'only_question';
+  const includeAnswers = outputMode === 'question_answer';
 
   const excludeRaw = Array.isArray(body.excludeQuestions) ? body.excludeQuestions : [];
   const excludeList = excludeRaw
@@ -1571,50 +1753,101 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
 
   const variationSeed = cleanStr(body.variationSeed, 40) || String(Date.now());
 
-  const promptText = [
-    `Generate EXACTLY ${count} High-Probability Questions predicted to appear in the 2027 ${board} Board Exam — QUESTIONS ONLY, NO ANSWERS!`,
-    'SINGLE STRICT RULE — 2027 BOARD EXAM (>85% CHANCE ONLY):',
-    'Select ONLY questions that have MORE THAN 85% probability (chancePercent between 86 and 98) of appearing in the 2027 Board Exam. It does NOT matter whether a question was asked previously or is newly framed from a high-probability topic — DO NOT include any low-chance or 50-50 filler question!',
+  const BOARD_ACCURACY_AND_DIAGRAM_RULES = [
+    'RULE 1 — QUESTION KE HISAB SE 100% SAHI AUR POORA ANSWER (NO GUESSING):',
+    '- Analyze every word, sub-part, number, unit, chemical reaction, date, and name BEFORE answering. Match Bihar Board Class 10th/12th NCERT strictly:',
+    '  - If the question asks for SI Matrak (SI Unit) -> MUST give the exact SI Matrak clearly (never leave incomplete).',
+    '  - If the question asks for 2 differences (2 अंतर) -> MUST give 2 clear distinct differences (not 1).',
+    '  - If the question asks for Definition (परिभाषा) -> MUST give clear NCERT Definition in `kyaHai` (never replace definition with just an example).',
+    '  - If the question asks for Formula (सूत्र) -> MUST give the COMPLETE formula (`Symbol = Expression`, e.g., `λ = h/p` or `v = νλ`), NEVER just a single bare symbol like `λ`!',
+    '  - Never add off-topic filler outside what the question asks, and never leave any part of the question unanswered.',
     '',
-    'TARGET EXAM SPECIFICATION:',
-    `- Board: ${board}`,
-    `- Class: Class ${classLevel}`,
-    `- Subject: ${subject}`,
-    `- Chapter Scope: ${chapterLabel}`,
-    `- Allowed Question Types (ONLY pick from these): ${selectedTypes.join(', ')}`,
-    `- Variation Seed / Fresh Set ID: ${variationSeed}`,
+    'RULE 2 — FORMULA 100% NCERT-VERIFIED HONA CHAHIYE (GALAT NAHI):',
+    '- Verify every formula against NCERT Class 10/12 textbook BEFORE writing (e.g., for Work Function / Threshold Frequency, correct NCERT formula is `W₀ = hν₀`, NEVER `Φ₀ = hν₀`).',
+    '- NEVER guess a formula! If you are not 100% certain of an exact formula, leave `formulaText: ""` rather than writing a wrong formula.',
     '',
-    'HOW TO SELECT EACH QUESTION (4-POINT ANALYSIS):',
-    `1. Analyze the last 5–7 years PYQ Pattern of ${board} Class ${classLevel} ${subject} (2019–2026 trends).`,
-    '2. Give top priority to Chapters / Topics that have NOT been asked in the last 2–3 years (due for 2027).',
-    '3. Give top priority to the highest-weightage core topics in the official Board syllabus.',
-    '4. Study what question patterns/formats the Board repeats every year or alternate year.',
+    'RULE 3 & 4 — 100% SAHI HINDI (DEVANAGARI) AUR ENGLISH SPELLING:',
+    '- Hindi words MUST have intact Virama (्), Repha (र्), and Matras — NEVER drop half-letters (e.g., ALWAYS write `विद्युत, संधारित्र, व्यतिकरण, दिष्टकारी, टर्मिनल, परावर्तन, अपवर्तन`, NEVER `विदुत, संधारित, वितकरण, दिषकारी, टिमनल, परावतरन`).',
+    '- English technical words MUST be spelled 100% accurately (e.g., ALWAYS write `Reflection, Amplification, Rectifier`, NEVER `Refection, Amplifcation`).',
     '',
-    'OUTPUT FIELDS FOR EVERY QUESTION:',
-    `- \`questionType\`: MUST match one of [${selectedTypes.join(', ')}] (distribute proportionally across selected types).`,
-    `- \`marks\`: Official ${board} marks string ("1 Mark" for MCQ, "2 Marks", "3 Marks", "5 Marks", etc.).`,
-    '- `chancePercent`: Integer strictly between 86 and 98 (representing >85% chance in 2027 Board Exam).',
-    '- `reason2027`: Crisp 1-line Hinglish reason explaining WHY this question has high chance in 2027 (e.g., "Is topic se pichle 2 saal se question nahi aaya, is baar pakka aane ka chance hai" or "Ye har 2 saal me repeat hota hai aur high-weightage topic hai").',
-    '- `questionText`: Clean, complete Board exam question (WITHOUT "Q1." prefix). For Essay/Nibandh/Mazmoon/Letter/Application/Patra/Khat/Kahani/Map Work/Anuvad/Tarjuma, write realistic Board prompts.',
-    '- `optionA`, `optionB`, `optionC`, `optionD`: Fill ALL 4 realistic exam options ONLY when `questionType === "MCQ"` (WITHOUT "(A)" prefixes). Leave empty "" for ALL non-MCQ types.',
-    '- STRICT NO-ANSWER RULE: DO NOT include answers, solutions, hints, or correctOption anywhere.',
-    '- Output clean Unicode math/chemistry symbols (² ³ ₀ ₁ ₂ √ × ÷ ± ≤ ≥ ≠ ≈ → ⇌ π θ °) — NEVER output raw LaTeX ($...$, \\frac, \\sqrt).',
-    getVviLanguageRule(subject, board, medium),
-    excludeList.length > 0
-      ? `FRESHNESS RULE (DO NOT REPEAT): Generate DIFFERENT >85%-chance 2027 questions from these previously generated questions:\n- ${excludeList.join('\n- ')}`
-      : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
+    'RULE 5 — GALAT FIGURE BILKUL MAT BANAO (STRICT DIAGRAM GATE):',
+    '- DEFAULT IS `needsDiagram: false`, `diagramTitle: ""`, `diagramHighlightPart: ""`, `diagramSvg: ""`.',
+    '- ONLY set `needsDiagram: true` when BOTH hold: (a) answer truly feels incomplete without a diagram, AND (b) it is a clean, simple standard geometric/ray/circuit/graph SVG (`<svg viewBox="0 0 360 200" xmlns="http://www.w3.org/2000/svg">`) where every ray/arrow/curve/label is 100% NCERT-accurate, non-overlapping (`x=18..342, y=20..185`, `<text font-size="11" font-weight="bold">`), dark structure (`#1E293B`), and main part highlighted (`#DC2626` / `#2563EB` / `#16A34A`).',
+    '- NEVER generate messy or inaccurate figures for complex organs/anatomy (heart, eye, nephron, brain, flower), complex 3D apparatus (cyclotron, transformer, AC generator, galvanometer), MCQs, or text definitions. If you cannot guarantee a clean, accurate textbook figure, set `needsDiagram: false` and `diagramSvg: ""` — omitting a figure is ALWAYS better than drawing a wrong figure!',
+  ].join('\n');
 
-  const systemInstruction = `You are a Chief Board Paper Forecaster & 7-Year PYQ Analyst for 2027 ${board} Board Exams (Class ${classLevel} ${subject}). Your ONLY rule: select strictly high-probability (>85% chance, 86–98%) 2027 Board Exam questions by analyzing 5–7 year PYQ trends, 2–3 year missing/due topics, highest-weightage syllabus chapters, and annual repeat patterns. Never include low-chance or 50-50 questions, and NEVER include answers.`;
+  const answerStylePromptBlock = includeAnswers
+    ? [
+        '',
+        'ANSWER GENERATION MODE (REQUIRED FOR EVERY QUESTION — BOARD TOPPER SINGLE-FLOW FORMAT):',
+        '- Generate `answer` object directly for EVERY question (MCQ, Short, Long, Numerical, Essay, Grammar, SST, Urdu, Sanskrit).',
+        BOARD_ACCURACY_AND_DIAGRAM_RULES,
+        '',
+        'BOARD-TOPPER ANSWER FORMAT & EASY CLASS-10 LANGUAGE (STRICT):',
+        '- STRICTLY FORBIDDEN: NEVER write `"Key:"`, `"Answer: Key:"`, `"1. Kya hai?"`, `"2. Kaise hota hai?"`, `"3. Example / Formula:"`, headings, or numbered step labels inside any answer field.',
+        '- NATURAL SINGLE-FLOW WRITING (CHHOTA, SEEDHA, SATIK):',
+        '  - `kyaHai`: Start immediately with 1 crisp, direct NCERT definition or direct answer sentence (For MCQ: directly state the verified option & 1-line reason, e.g., "सही उत्तर (B) ... है, क्योंकि ...").',
+        '  - `kaiseHotaHai`: Follow with 2–3 smooth flowing explanation sentences in super easy Hindi (so even a Class 10 student understands immediately) without headings or bullets. Short Q / MCQ = 2–3 lines total; Long Q (5 Marks) = 5–7 lines total (4–5 sentences).',
+        '  - `formulaText`: Complete verified Formula/Reaction ONLY (must include `=` or reaction arrow `→` or full chemical formula; NEVER put a bare 1-letter symbol like `λ`), else "". Renders in Blue.',
+        '  - `exampleText`: 1 crisp line real-life Example if helpful (else ""). Renders in Green.',
+        '  - `exampleOrFormula`: Short fallback string if needed (else "").',
+        '- EASY LANGUAGE RULE: Use simple Hindi so a Class 10 student easily understands. Put simple Hindi meaning in brackets after tough English words, e.g., `Amplification (प्रवर्धन - सिग्नल को बढ़ाना)`, `Rectifier (दिष्टकारी - AC को DC में बदलने वाला)`. For Urdu questions, include authentic Urdu script key words alongside crystal-clear easy explanation.',
+        '- COLOR HIGHLIGHT FIELD: `mainKeyword` = 1–3 exact whole words (never partial Hindi letters!) appearing verbatim inside `kyaHai` or `kaiseHotaHai` (highlighted in Yellow).',
+        '- SYMBOL / MATRAK SAMJHAO (`samjhoText` field):',
+        '  - After the answer, if ANY Symbol, Matrak (Unit like Ω, V, T, Wb), Greek Symbol (Φ, ε₀, λ, μ, θ, ρ, ν₀), or Mushkil Word appeared in that answer/formula, explain ONLY those exact items in ONE short crisp line in easy Hindi in `samjhoText`.',
+        '  - Example: `Φ = विद्युत फ्लक्स, E = विद्युत क्षेत्र, A = क्षेत्रफल, θ = दोनों के बीच का कोण` or `Ω = ओम (प्रतिरोध का मात्रक)`.',
+        '  - NEVER explain extra symbols not used in the answer, NEVER write `"Samjho:"` prefix inside `samjhoText`, and set `samjhoText: ""` if no symbol/unit/hard word appeared.',
+      ].join('\n')
+    : '- STRICT NO-ANSWER RULE: DO NOT include answers, solutions, hints, or correctOption anywhere.';
 
-  const timeoutMs = count > 25 ? 36000 : 26000;
-  const attempts: Array<{ model: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite'; thinkingLevel: ThinkingLevel; backoffMs: number }> = [
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, backoffMs: 600 },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: ThinkingLevel.MINIMAL, backoffMs: 900 },
-    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW, backoffMs: 0 },
-  ];
+  const buildPromptForBatch = (
+    batchCount: number,
+    batchExclude: string[],
+    batchSeed: string,
+    syllabusFocusNote?: string
+  ) =>
+    [
+      includeAnswers
+        ? `Generate EXACTLY ${batchCount} High-Probability Questions WITH short Board-Topper style easy Hindi Answers predicted to appear in the 2027 ${board} Board Exam.`
+        : `Generate EXACTLY ${batchCount} High-Probability Questions predicted to appear in the 2027 ${board} Board Exam — QUESTIONS ONLY, NO ANSWERS!`,
+      'SINGLE STRICT RULE — 2027 BOARD EXAM (>85% CHANCE ONLY):',
+      'Select ONLY questions that have MORE THAN 85% probability (chancePercent between 86 and 98) of appearing in the 2027 Board Exam. It does NOT matter whether a question was asked previously or is newly framed from a high-probability topic — DO NOT include any low-chance or 50-50 filler question!',
+      '',
+      'TARGET EXAM SPECIFICATION:',
+      `- Board: ${board}`,
+      `- Class: Class ${classLevel}`,
+      `- Subject: ${subject}`,
+      `- Chapter Scope: ${chapterLabel}`,
+      syllabusFocusNote ? `- Batch Focus Scope: ${syllabusFocusNote}` : '',
+      `- Allowed Question Types (ONLY pick from these): ${selectedTypes.join(', ')}`,
+      `- Variation Seed / Fresh Set ID: ${batchSeed}`,
+      '',
+      'HOW TO SELECT EACH QUESTION (4-POINT ANALYSIS):',
+      `1. Analyze the last 5–7 years PYQ Pattern of ${board} Class ${classLevel} ${subject} (2019–2026 trends).`,
+      '2. Give top priority to Chapters / Topics that have NOT been asked in the last 2–3 years (due for 2027).',
+      '3. Give top priority to the highest-weightage core topics in the official Board syllabus.',
+      '4. Study what question patterns/formats the Board repeats every year or alternate year.',
+      '',
+      'OUTPUT FIELDS FOR EVERY QUESTION:',
+      `- \`questionType\`: MUST match one of [${selectedTypes.join(', ')}] (distribute proportionally across selected types).`,
+      `- \`marks\`: Official ${board} marks string ("1 Mark" for MCQ, "2 Marks", "3 Marks", "5 Marks", etc.).`,
+      '- `chancePercent`: Integer strictly between 86 and 98 (representing >85% chance in 2027 Board Exam).',
+      '- `reason2027`: Crisp 1-line Hinglish reason explaining WHY this question has high chance in 2027 (e.g., "Is topic se pichle 2 saal se question nahi aaya, is baar pakka aane ka chance hai" or "Ye har 2 saal me repeat hota hai aur high-weightage topic hai").',
+      '- `questionText`: Clean, complete Board exam question (WITHOUT "Q1." prefix). For Essay/Nibandh/Mazmoon/Letter/Application/Patra/Khat/Kahani/Map Work/Anuvad/Tarjuma, write realistic Board prompts.',
+      '- `optionA`, `optionB`, `optionC`, `optionD`: Fill ALL 4 realistic exam options ONLY when `questionType === "MCQ"` (WITHOUT "(A)" prefixes). Leave empty "" for ALL non-MCQ types.',
+      answerStylePromptBlock,
+      '- Output clean Unicode math/chemistry symbols (² ³ ₀ ₁ ₂ √ × ÷ ± ≤ ≥ ≠ ≈ → ⇌ π θ °) — NEVER output raw LaTeX ($...$, \\frac, \\sqrt).',
+      getVviLanguageRule(subject, board, medium),
+      batchExclude.length > 0
+        ? `FRESHNESS RULE (DO NOT REPEAT): Generate DIFFERENT >85%-chance 2027 questions from these previously generated questions:\n- ${batchExclude.join('\n- ')}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+  const systemInstruction = includeAnswers
+    ? `You are a Chief Board Paper Forecaster & 7-Year PYQ Analyst for 2027 ${board} Board Exams (Class ${classLevel} ${subject}). Select strictly high-probability (>85% chance, 86–98%) 2027 Board Exam questions and write Board-Topper style single-flow answers in easy Hindi (direct 1-line definition + smooth 2–3 line explanation without headings, separate formula/example lines, Yellow keyword, Blue formula, Green example, and conditional SVG diagram only when essential).`
+    : `You are a Chief Board Paper Forecaster & 7-Year PYQ Analyst for 2027 ${board} Board Exams (Class ${classLevel} ${subject}). Your ONLY rule: select strictly high-probability (>85% chance, 86–98%) 2027 Board Exam questions by analyzing 5–7 year PYQ trends, 2–3 year missing/due topics, highest-weightage syllabus chapters, and annual repeat patterns. Never include low-chance or 50-50 questions, and NEVER include answers.`;
 
   const releaseLock = () => {
     if (lockedUid) {
@@ -1622,7 +1855,7 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
       lockedUid = null;
     }
   };
-  req.on('close', () => {
+  res.on('close', () => {
     if (!res.writableEnded) {
       releaseLock();
     }
@@ -1630,169 +1863,457 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
 
   try {
     let baseTs = Date.now();
-    let normalizedQuestions: Array<{
+    type NormalizedVviQuestion = {
       id: string;
       questionNumber: number;
       questionType: string;
       questionText: string;
       options?: { A: string; B: string; C: string; D: string };
+      answer?: {
+        kyaHai: string;
+        kaiseHotaHai: string[];
+        exampleOrFormula: string;
+        mainKeyword?: string;
+        formulaText?: string;
+        exampleText?: string;
+        samjhoText?: string;
+        needsDiagram?: boolean;
+        diagramTitle?: string;
+        diagramSvg?: string;
+        diagramHighlightPart?: string;
+      };
       marks: string;
       chancePercent: number;
       chanceLabel: string;
       reason2027: string;
       topicTag: string;
-    }> = [];
-    let lastError: unknown;
+    };
 
-    for (let i = 0; i < attempts.length; i++) {
-      const attempt = attempts[i];
-      try {
-        const result = await withTimeout(
-          ai.models.generateContent({
-            model: attempt.model,
-            contents: promptText,
-            config: {
-              thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
-              systemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  questions: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        questionType: {
-                          type: Type.STRING,
-                          enum: selectedTypes,
-                        },
-                        questionText: { type: Type.STRING },
-                        optionA: { type: Type.STRING },
-                        optionB: { type: Type.STRING },
-                        optionC: { type: Type.STRING },
-                        optionD: { type: Type.STRING },
-                        marks: { type: Type.STRING },
-                        chancePercent: {
-                          type: Type.INTEGER,
-                          description: 'Integer probability between 86 and 98 (>85% chance for 2027 Board Exam).',
-                        },
-                        reason2027: {
-                          type: Type.STRING,
-                          description: 'Crisp 1-line Hinglish reason why this question will come in 2027.',
-                        },
-                        topicTag: { type: Type.STRING },
+    const hasMcqType = selectedTypes.includes('MCQ');
+    const itemProperties: Record<string, unknown> = {
+      questionType: {
+        type: Type.STRING,
+        enum: selectedTypes,
+      },
+      questionText: { type: Type.STRING },
+      ...(hasMcqType
+        ? {
+            optionA: { type: Type.STRING },
+            optionB: { type: Type.STRING },
+            optionC: { type: Type.STRING },
+            optionD: { type: Type.STRING },
+          }
+        : {}),
+      marks: { type: Type.STRING },
+      chancePercent: {
+        type: Type.INTEGER,
+        description: 'Integer probability between 86 and 98 (>85% chance for 2027 Board Exam).',
+      },
+      reason2027: {
+        type: Type.STRING,
+        description: 'Crisp 1-line Hinglish reason why this question will come in 2027.',
+      },
+    };
+
+    const itemRequired = [
+      'questionType',
+      'questionText',
+      'marks',
+      'chancePercent',
+      'reason2027',
+    ];
+
+    if (includeAnswers) {
+      itemProperties.answer = {
+        type: Type.OBJECT,
+        properties: {
+          kyaHai: {
+            type: Type.STRING,
+            description: 'Direct 1-line NCERT definition (WITHOUT "1. Kya hai?" or any heading).',
+          },
+          kaiseHotaHai: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '2-3 flowing easy-Hindi explanation sentences (4-5 sentences for Long questions) WITHOUT any heading or bullet prefix.',
+          },
+          exampleOrFormula: {
+            type: Type.STRING,
+            description: 'Brief fallback formula/example line if needed, or empty string "".',
+          },
+          mainKeyword: {
+            type: Type.STRING,
+            description: 'Main keyword (1-4 words) appearing in answer for Yellow highlight.',
+          },
+          formulaText: {
+            type: Type.STRING,
+            description: 'Verified Formula or Chemical Reaction in 1 line for Blue text (empty string "" if none applies).',
+          },
+          exampleText: {
+            type: Type.STRING,
+            description: '1-line clear Example in easy Hindi for Green text (empty string "" if none applies).',
+          },
+          samjhoText: {
+            type: Type.STRING,
+            description: '1 crisp line explaining ONLY the symbols, Greek letters, units (Matrak), or hard words used in the answer in Hindi (empty string "" if none).',
+          },
+          needsDiagram: {
+            type: Type.BOOLEAN,
+            description: 'True ONLY if answer feels incomplete without a Ray Diagram / Biology Diagram / Chemistry Structure / Maths Graph; otherwise false.',
+          },
+          diagramTitle: {
+            type: Type.STRING,
+            description: 'Short clear title of diagram (or empty string if needsDiagram is false).',
+          },
+          diagramHighlightPart: {
+            type: Type.STRING,
+            description: 'Which main part is highlighted in bright color inside diagram (or empty string if none).',
+          },
+          diagramSvg: {
+            type: Type.STRING,
+            description: 'Clean labeled SVG (<svg viewBox="0 0 360 200">...</svg>) with main part highlighted in bright color ONLY when needsDiagram is true, else empty string "".',
+          },
+        },
+        required: ['kyaHai', 'kaiseHotaHai', 'mainKeyword', 'needsDiagram'],
+      };
+      itemRequired.push('answer');
+    }
+
+    const generateVviBatch = async (
+      batchCount: number,
+      batchExclude: string[],
+      batchTag: string,
+      syllabusFocusNote?: string
+    ): Promise<NormalizedVviQuestion[]> => {
+      const promptText = buildPromptForBatch(
+        batchCount,
+        batchExclude,
+        `${variationSeed}-${batchTag}`,
+        syllabusFocusNote
+      );
+      const rawBatchAttempts: Array<{
+        model: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+        thinkingLevel: ThinkingLevel;
+        timeoutMs: number;
+        backoffMs: number;
+      }> = includeAnswers
+        ? [
+            {
+              model: 'gemini-3.1-flash-lite',
+              thinkingLevel: ThinkingLevel.MEDIUM,
+              timeoutMs: 48000,
+              backoffMs: 3200,
+            },
+            {
+              model: 'gemini-3.1-flash-lite',
+              thinkingLevel: ThinkingLevel.LOW,
+              timeoutMs: 40000,
+              backoffMs: 5500,
+            },
+            {
+              model: 'gemini-3.1-flash-lite',
+              thinkingLevel: ThinkingLevel.MINIMAL,
+              timeoutMs: 36000,
+              backoffMs: 1200,
+            },
+            {
+              model: 'gemini-4-hydrogen',
+              thinkingLevel: ThinkingLevel.LOW,
+              timeoutMs: 45000,
+              backoffMs: 0,
+            },
+          ]
+        : [
+            {
+              model: 'gemini-3.1-flash-lite',
+              thinkingLevel: ThinkingLevel.MINIMAL,
+              timeoutMs: 24000,
+              backoffMs: 3200,
+            },
+            {
+              model: 'gemini-3.1-flash-lite',
+              thinkingLevel: ThinkingLevel.LOW,
+              timeoutMs: 30000,
+              backoffMs: 5500,
+            },
+            {
+              model: 'gemini-3.1-flash-lite',
+              thinkingLevel: ThinkingLevel.MINIMAL,
+              timeoutMs: 26000,
+              backoffMs: 1200,
+            },
+            {
+              model: 'gemini-4-hydrogen',
+              thinkingLevel: ThinkingLevel.LOW,
+              timeoutMs: 32000,
+              backoffMs: 0,
+            },
+          ];
+      const batchAttempts = selectActiveModelAttempts(rawBatchAttempts);
+
+      let batchLastErr: unknown;
+      for (let i = 0; i < batchAttempts.length; i++) {
+        const attempt = batchAttempts[i];
+        try {
+          await acquireGeminiDispatchSlot(1000);
+          const result = await withTimeout(
+            ai.models.generateContent({
+              model: attempt.model,
+              contents: promptText,
+              config: {
+                thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    questions: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: itemProperties,
+                        required: itemRequired,
                       },
-                      required: [
-                        'questionType',
-                        'questionText',
-                        'marks',
-                        'chancePercent',
-                        'reason2027',
-                      ],
                     },
                   },
+                  required: ['questions'],
                 },
-                required: ['questions'],
               },
-            },
-          }),
-          timeoutMs,
-          attempt.model
-        );
-        const responseText = (result.text || '').trim();
-        if (!responseText) {
-          throw new Error('Empty AI response');
-        }
-        const parsed = parseModelJson<{ questions?: unknown }>(responseText);
-        const rawList = Array.isArray(parsed.questions) ? parsed.questions : [];
-        baseTs = Date.now();
-        const mapped = rawList
-          .slice(0, count)
-          .map((item, idx) => {
-            const row = (item || {}) as Record<string, unknown>;
-            const rawType = cleanStr(row.questionType, 40);
-            const qType =
-              selectedTypes.find((t) => t.toLowerCase() === rawType.toLowerCase()) ||
-              selectedTypes[idx % selectedTypes.length];
+            }),
+            attempt.timeoutMs,
+            attempt.model
+          );
+          const responseText = (result.text || '').trim();
+          if (!responseText) {
+            throw new Error('Empty AI response');
+          }
+          const parsed = parseModelJson<{ questions?: unknown }>(responseText);
+          const rawList = Array.isArray(parsed.questions) ? parsed.questions : [];
+          const mapped = rawList
+            .slice(0, batchCount)
+            .map((item, idx) => {
+              const row = (item || {}) as Record<string, unknown>;
+              const rawType = cleanStr(row.questionType, 40);
+              const qType =
+                selectedTypes.find((t) => t.toLowerCase() === rawType.toLowerCase()) ||
+                selectedTypes[idx % selectedTypes.length];
 
-            const qText = normalizeMathUnicode(
-              cleanParagraph(row.questionText, 1800).replace(/^Q\s*\d+[\.\:\)\-]\s*/i, '')
+              const qText = normalizeMathUnicode(
+                cleanParagraph(row.questionText, 1800).replace(/^Q\s*\d+[\.\:\)\-]\s*/i, '')
+              );
+              if (!qText) return null;
+
+              const isMcq = qType === 'MCQ';
+              const optA = isMcq
+                ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionA, 320)), 'A')
+                : '';
+              const optB = isMcq
+                ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionB, 320)), 'B')
+                : '';
+              const optC = isMcq
+                ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionC, 320)), 'C')
+                : '';
+              const optD = isMcq
+                ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionD, 320)), 'D')
+                : '';
+
+              const finalType =
+                isMcq && (!optA || !optB)
+                  ? selectedTypes.find((t) => t !== 'MCQ') || 'Short Question'
+                  : qType;
+              const marks = cleanStr(row.marks, 30) || getDefaultMarksForType(finalType, board);
+              const chancePercent = normalizeChancePercent(row.chancePercent);
+              const chanceLabel = `2027 me Aane ka Chance: ${chancePercent}%`;
+              const reason2027 =
+                cleanStr(row.reason2027, 240) ||
+                'Syllabus ke high-weightage aur 2–3 saal ke repeat pattern ke hisab se 2027 me aane ka strong chance hai.';
+              const topicTag = cleanStr(row.topicTag, 60);
+
+              let normalizedAnswer: NormalizedVviQuestion['answer'] | undefined;
+              if (includeAnswers) {
+                const rawAns =
+                  row.answer && typeof row.answer === 'object'
+                    ? (row.answer as Record<string, unknown>)
+                    : {};
+                const kyaHai = sanitizeBoardAnswerText(normalizeMathUnicode(cleanParagraph(rawAns.kyaHai, 480)));
+                const kaiseHotaHai = Array.isArray(rawAns.kaiseHotaHai)
+                  ? rawAns.kaiseHotaHai
+                      .slice(0, 6)
+                      .map((pt) => sanitizeBoardAnswerText(normalizeMathUnicode(cleanStr(pt, 320))))
+                      .filter(Boolean)
+                  : [];
+                const formulaText = sanitizeFormulaText(
+                  sanitizeBoardAnswerText(normalizeMathUnicode(cleanStr(rawAns.formulaText, 260)))
+                );
+                const exampleText = sanitizeBoardAnswerText(normalizeMathUnicode(cleanStr(rawAns.exampleText, 260)));
+                const samjhoText = sanitizeBoardAnswerText(
+                  normalizeMathUnicode(cleanStr(rawAns.samjhoText, 320)).replace(/^\s*Samjho\s*[:\-]\s*/i, '')
+                ).trim();
+                const exampleOrFormula =
+                  sanitizeBoardAnswerText(normalizeMathUnicode(cleanStr(rawAns.exampleOrFormula, 280))) ||
+                  [formulaText, exampleText].filter(Boolean).join(' · ');
+                const mainKeyword = sanitizeBoardAnswerText(normalizeMathUnicode(cleanStr(rawAns.mainKeyword, 100)));
+                const rawNeedsDiag = Boolean(rawAns.needsDiagram);
+                const safeSvg = rawNeedsDiag ? sanitizeSvgDiagram(rawAns.diagramSvg) : '';
+                const diagramTitle = safeSvg ? sanitizeBoardAnswerText(cleanStr(rawAns.diagramTitle, 120)) : '';
+                const diagramHighlightPart = safeSvg
+                  ? sanitizeBoardAnswerText(cleanStr(rawAns.diagramHighlightPart, 120))
+                  : '';
+
+                if (
+                  kyaHai ||
+                  kaiseHotaHai.length > 0 ||
+                  formulaText ||
+                  exampleText ||
+                  exampleOrFormula
+                ) {
+                  normalizedAnswer = {
+                    kyaHai: kyaHai || kaiseHotaHai[0] || '',
+                    kaiseHotaHai: kyaHai ? kaiseHotaHai : kaiseHotaHai.slice(1),
+                    exampleOrFormula,
+                    ...(mainKeyword ? { mainKeyword } : {}),
+                    ...(formulaText ? { formulaText } : {}),
+                    ...(exampleText ? { exampleText } : {}),
+                    ...(samjhoText ? { samjhoText } : {}),
+                    ...(safeSvg
+                      ? {
+                          needsDiagram: true,
+                          diagramSvg: safeSvg,
+                          ...(diagramTitle ? { diagramTitle } : {}),
+                          ...(diagramHighlightPart ? { diagramHighlightPart } : {}),
+                        }
+                      : { needsDiagram: false }),
+                  };
+                }
+              }
+
+              return {
+                id: `vvi-${baseTs}-${batchTag}-${idx + 1}`,
+                questionNumber: idx + 1,
+                questionType: finalType,
+                questionText: qText,
+                ...(finalType === 'MCQ'
+                  ? {
+                      options: {
+                        A: optA,
+                        B: optB,
+                        C: optC || 'None of these',
+                        D: optD || 'All of these',
+                      },
+                    }
+                  : {}),
+                ...(normalizedAnswer ? { answer: normalizedAnswer } : {}),
+                marks,
+                chancePercent,
+                chanceLabel,
+                reason2027,
+                topicTag,
+              };
+            })
+            .filter((q): q is NormalizedVviQuestion => q !== null);
+
+          if (mapped.length === 0) {
+            throw new Error('Empty JSON VVI list from AI');
+          }
+          return mapped;
+        } catch (err) {
+          batchLastErr = err;
+          recordModelErrorCooldown(attempt.model, err);
+          const status =
+            typeof err === 'object' && err !== null && 'status' in err
+              ? Number((err as { status?: unknown }).status)
+              : 0;
+          if (
+            i === batchAttempts.length - 1 ||
+            status === 401 ||
+            status === 403 ||
+            !isTransientAiError(err)
+          ) {
+            throw err;
+          }
+          const nextAttempt = batchAttempts[i + 1];
+          const waitMs =
+            nextAttempt && nextAttempt.model === attempt.model
+              ? computeRetryWaitMs(err, attempt.backoffMs)
+              : Math.min(800, attempt.backoffMs);
+          if (waitMs > 0) {
+            await sleep(waitMs);
+          }
+        }
+      }
+
+      throw batchLastErr || new Error('Empty AI batch result');
+    };
+
+    const maxBatchSize = includeAnswers ? 10 : 25;
+    const waveConcurrency = 2;
+    const chunkSizes: number[] = [];
+    let remaining = count;
+    while (remaining > 0) {
+      const next = Math.min(maxBatchSize, remaining);
+      chunkSizes.push(next);
+      remaining -= next;
+    }
+
+    const collected: NormalizedVviQuestion[] = [];
+    const seenKeys = new Set<string>();
+    const runningExclude = [...excludeList];
+
+    const pushUniqueQuestions = (items: NormalizedVviQuestion[]) => {
+      for (const q of items) {
+        const key = q.questionText.toLowerCase().replace(/[^a-z0-9\u0900-\u097f\u0600-\u06ff]+/g, '').slice(0, 90);
+        if (key && seenKeys.has(key)) continue;
+        if (key) seenKeys.add(key);
+        collected.push(q);
+        runningExclude.push(q.questionText.slice(0, 140));
+      }
+    };
+
+    if (chunkSizes.length === 1) {
+      const singleBatch = await generateVviBatch(chunkSizes[0], runningExclude, 'b1');
+      pushUniqueQuestions(singleBatch);
+    } else {
+      const focusNotes = [
+        'Focus on Part A / First Quarter syllabus high-weightage chapters & core laws/definitions',
+        'Focus on Second Quarter syllabus chapters, derivations & important principles',
+        'Focus on Third Quarter syllabus chapters, numericals & applications',
+        'Focus on Fourth Quarter / Final syllabus chapters & missing 2–3 year topics',
+        'Focus on Conceptual, Reasoning & Difference-between Board questions',
+        'Focus on Diagram / Structure / Graph / Formula-based high-repeat Board questions',
+        'Focus on Short & Long high-probability conceptual topics from remaining chapters',
+        'Focus on Frequently repeated alternate-year Board questions',
+        'Focus on Application & Numerical reasoning Board questions',
+        'Focus on Remaining high-weightage syllabus topics (>85% chance)',
+      ];
+      for (let w = 0; w < chunkSizes.length; w += waveConcurrency) {
+        const pair = chunkSizes.slice(w, w + waveConcurrency);
+        const waveExclude = runningExclude.slice(-40);
+        const waveResults = await Promise.all(
+          pair.map((sz, offset) => {
+            const chunkIdx = w + offset;
+            return generateVviBatch(
+              sz,
+              waveExclude,
+              `b${chunkIdx + 1}`,
+              focusNotes[chunkIdx % focusNotes.length]
             );
-            if (!qText) return null;
-
-            const isMcq = qType === 'MCQ';
-            const optA = isMcq
-              ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionA, 320)), 'A')
-              : '';
-            const optB = isMcq
-              ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionB, 320)), 'B')
-              : '';
-            const optC = isMcq
-              ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionC, 320)), 'C')
-              : '';
-            const optD = isMcq
-              ? stripOptionLabelPrefix(normalizeMathUnicode(cleanStr(row.optionD, 320)), 'D')
-              : '';
-
-            const finalType = isMcq && (!optA || !optB) ? (selectedTypes.find((t) => t !== 'MCQ') || 'Short Question') : qType;
-            const marks = cleanStr(row.marks, 30) || getDefaultMarksForType(finalType, board);
-            const chancePercent = normalizeChancePercent(row.chancePercent);
-            const chanceLabel = `2027 me Aane ka Chance: ${chancePercent}%`;
-            const reason2027 =
-              cleanStr(row.reason2027, 240) ||
-              'Syllabus ke high-weightage aur 2–3 saal ke repeat pattern ke hisab se 2027 me aane ka strong chance hai.';
-            const topicTag = cleanStr(row.topicTag, 60);
-
-            return {
-              id: `vvi-${baseTs}-${idx + 1}`,
-              questionNumber: idx + 1,
-              questionType: finalType,
-              questionText: qText,
-              ...(finalType === 'MCQ'
-                ? {
-                    options: {
-                      A: optA,
-                      B: optB,
-                      C: optC || 'None of these',
-                      D: optD || 'All of these',
-                    },
-                  }
-                : {}),
-              marks,
-              chancePercent,
-              chanceLabel,
-              reason2027,
-              topicTag,
-            };
           })
-          .filter((q): q is NonNullable<typeof q> => q !== null)
-          .map((q, idx) => ({ ...q, questionNumber: idx + 1 }));
-
-        if (mapped.length === 0) {
-          throw new Error('Empty JSON VVI list from AI');
-        }
-        normalizedQuestions = mapped;
-        break;
-      } catch (err) {
-        lastError = err;
-        const status =
-          typeof err === 'object' && err !== null && 'status' in err
-            ? Number((err as { status?: unknown }).status)
-            : 0;
-        if (i === attempts.length - 1 || status === 401 || status === 403 || !isTransientAiError(err)) {
-          throw err;
-        }
-        if (attempt.backoffMs > 0) {
-          await sleep(attempt.backoffMs);
+        );
+        for (const batchItems of waveResults) {
+          pushUniqueQuestions(batchItems);
         }
       }
     }
 
+    baseTs = Date.now();
+    const normalizedQuestions: NormalizedVviQuestion[] = collected
+      .slice(0, count)
+      .map((q, idx) => ({
+        ...q,
+        id: `vvi-${baseTs}-${idx + 1}`,
+        questionNumber: idx + 1,
+      }));
+
     if (normalizedQuestions.length === 0) {
-      if (lastError) {
-        throw lastError;
-      }
       res.status(422).json({
         error: 'Board VVI questions generate nahi ho paye. Kripya dubara Generate click karein.',
       });
@@ -1813,6 +2334,7 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
       isAllChapters,
       totalMarks: `${totalMarkSum} Marks`,
       medium,
+      outputMode,
       questions: normalizedQuestions,
       generatedAtIso: new Date().toISOString(),
     };
@@ -1866,11 +2388,446 @@ async function handleGenerateVviQuestions(req: Request, res: Response): Promise<
       });
       return;
     }
+    if (rawMsg.includes('Insufficient VVI credits')) {
+      res.status(403).json({
+        error:
+          'Aapke account me VVI Subject Credit nahi bacha hai. Kripya ₹29 (1 Subject) ya ₹99 (5+1 Free) Pro Plan lein.',
+      });
+      return;
+    }
+    if (rawMsg.includes('timed out') || rawMsg.includes('timeout')) {
+      res.status(504).json({
+        error: 'AI response me zyada samay lag gaya. Kripya dubara Generate dabayein (ya kam questions try karein).',
+      });
+      return;
+    }
     res.status(500).json({
       error: 'Board VVI questions generate karne me temporary error aaya. Dubara try karein.',
     });
   } finally {
     releaseLock();
+  }
+}
+
+async function handleSolveQuestion(req: Request, res: Response): Promise<void> {
+  const ip = getClientIp(req);
+  if (!checkRateLimit(ip)) {
+    res.status(429).json({
+      error: 'Bahut zyada requests aayi hain. Kripya 1-2 minute baad dobara koshish karein.',
+    });
+    return;
+  }
+
+  const ai = getGenAiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'AI service key configure nahi hai. Settings > Secrets panel me GEMINI_API_KEY check karein.',
+    });
+    return;
+  }
+
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const questionText = cleanParagraph(body.questionText, 25000);
+  const subjectHint = cleanStr(body.subjectHint, 40) || 'Auto Detect';
+  const images = sanitizeImageParts(body.images, 30);
+
+  if (questionText.length < 2 && images.length === 0) {
+    res.status(400).json({
+      error: 'Kripya Question paste karein ya Question ki Photo upload karein.',
+    });
+    return;
+  }
+
+  const imageParts = images.map((img) => ({
+    inlineData: {
+      mimeType: img.mimeType,
+      data: img.base64,
+    },
+  }));
+
+  const questionLineCount = questionText
+    ? questionText
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 1).length
+    : 0;
+
+  const promptText = [
+    'Analyze ALL of the student’s pasted questions (every separate line / question) AND ALL uploaded images in exact sequential order, and return a separate, 100% accurate, short, Bihar Board NCERT-pattern answer for EVERY SINGLE QUESTION without skipping even ONE question.',
+    `Subject Hint from Student: ${subjectHint}`,
+    questionText
+      ? `Pasted Questions (read every separate question line cleanly — do NOT skip or merge separate questions):\n${questionText}`
+      : 'No pasted text provided.',
+    images.length > 0
+      ? `Uploaded Photos Count: ${images.length}. Read EVERY single question from ALL ${images.length} image(s) sequentially (e.g., if Image 1 has 3 questions and Image 2 has 2 questions, output ALL 5 items numbered 1, 2, 3, 4, 5). Supports Hindi, English, Maths, Science, SST, Sanskrit, and Urdu Perso-Arabic script.`
+      : '',
+    '',
+    'CRITICAL COMPLETENESS RULE:',
+    '- Output ONE entry in `items` for EACH individual question found across the text lines AND all uploaded images.',
+    '- Number them sequentially `questionNumber: 1, 2, 3, ...`.',
+    '- NEVER combine two separate questions into one item, and NEVER skip any question.',
+    '',
+    'RULE 1 — QUESTION KE HISAB SE 100% SAHI AUR POORA ANSWER (NO GUESSING):',
+    '- Analyze every word, sub-part, symbol, equation, reaction, unit, date, name, or Urdu line BEFORE answering.',
+    '- Follow Bihar Board Class 10th/12th NCERT strictly:',
+    '  - If Question asks for SI Matrak (SI Unit) -> MUST include exact SI Matrak clearly (never omit).',
+    '  - If Question asks for 2 differences (2 अंतर) -> MUST give 2 clear differences (not 1).',
+    '  - If Question asks for Definition (परिभाषा) -> MUST give clear NCERT Definition in `kyaHai` (never just an example).',
+    '  - If Question asks for Formula (सूत्र) -> MUST give COMPLETE Formula (`Symbol = Expression`, e.g., `λ = h/p` or `v = νλ`), NEVER just a single bare symbol like `λ`!',
+    '  - Never add off-topic filler outside the question, and never leave any sub-part unanswered.',
+    '- Supports ALL subjects including Physics, Chemistry, Biology, Maths, Hindi, English, SST, Sanskrit, AND Urdu.',
+    '  - If a question is in Urdu (text or image), read Urdu script accurately, include authentic Urdu script words clearly, and explain in very simple friendly Hindi/Urdu.',
+    '',
+    'RULE 2 — FORMULA 100% NCERT-VERIFIED HONA CHAHIYE (GALAT NAHI):',
+    '- Verify every formula against NCERT before writing (e.g., Work Function / Threshold Frequency formula is `W₀ = hν₀`, NEVER `Φ₀ = hν₀`).',
+    '- If not 100% sure of a formula, leave `formulaText: ""` — NEVER write a wrong formula!',
+    '',
+    'RULE 3 & 4 — 100% SAHI HINDI (DEVANAGARI) AUR ENGLISH SPELLING:',
+    '- Write complete Devanagari words with intact Virama/Repha/Matras: `विद्युत, संधारित्र, व्यतिकरण, दिष्टकारी, टर्मिनल, परावर्तन, अपवर्तन` (NEVER broken words like `विदुत, संधारित, वितकरण, दिषकारी, टिमनल, परावतरन`).',
+    '- Write 100% accurate English words: `Reflection, Amplification, Rectifier` (NEVER typos like `Refection, Amplifcation`).',
+    '',
+    'RULE 5 — GALAT FIGURE BILKUL MAT BANAO (STRICT DIAGRAM GATE):',
+    '- DEFAULT IS `needsDiagram: false`, `diagramTitle: ""`, `diagramHighlightPart: ""`, `diagramSvg: ""`.',
+    '- ONLY set `needsDiagram: true` when a diagram is genuinely essential AND you can draw a super clean, NCERT-accurate, non-overlapping geometric/ray/circuit/graph SVG (`<svg viewBox="0 0 360 200" xmlns="http://www.w3.org/2000/svg">`) with bright highlight (`#DC2626` / `#2563EB` / `#16A34A`) and crisp `<text font-size="11" font-weight="bold">` inside x=18..342, y=20..185.',
+    '- NEVER draw messy/inaccurate complex anatomy, complex 3D Physics machines, or guesswork shapes. If unsure of 100% accuracy, set `needsDiagram: false` and `diagramSvg: ""`.',
+    '',
+    'RULE 6 & 7 — BOARD TOPPER FORMAT + EASY CLASS-10 HINDI + SAMJHO:',
+    '- STRICTLY FORBIDDEN: NEVER write `"Key:"`, `"Answer: Key:"`, `"1. Kya hai?"`, `"2. Kaise hota hai?"`, `"3. Example / Formula:"`, headings, or bullet labels.',
+    '- Write each answer in one smooth, short, direct Board-exam flow:',
+    '  - `kyaHai`: Direct 1-line NCERT definition or answer (For MCQ: verified option + 1-line reason).',
+    '  - `kaiseHotaHai`: 2–3 smooth explanation sentences in super easy Class-10-level Hindi (Short Q = 2–3 lines total; Long Q = 5–7 lines total).',
+    '  - `formulaText`: Complete verified Formula/Reaction ONLY (must include `=` / `→` / chemical formula, NEVER a bare 1-letter symbol like `λ`), else "". Prints in Blue.',
+    '  - `exampleText`: 1 crisp line Example if helpful (else ""). Prints in Green.',
+    '  - `exampleOrFormula`: Brief fallback if needed (else "").',
+    '- Easy Class-10 Hindi: put simple Hindi meaning in brackets after tough English words, e.g. `Amplification (प्रवर्धन - सिग्नल बढ़ाना)`.',
+    '- Color field: `mainKeyword` = 1–3 exact whole words appearing verbatim inside `kyaHai` or `kaiseHotaHai` -> Yellow highlight.',
+    '- `samjhoText`: In ONE crisp easy-Hindi line, explain ONLY the symbols, Greek letters, units (Matrak), or hard words actually used in that answer (e.g., `Φ = विद्युत फ्लक्स, Ω = ओम (प्रतिरोध का मात्रक)`). Do NOT add unused symbols, do NOT write `"Samjho:"` prefix, and set `""` if none.',
+    '- Output clean Unicode math/chemistry symbols (² ³ ₀ ₁ ₂ √ × ÷ ± ≤ ≥ ≠ ≈ → ⇌ π θ °) — NEVER output raw LaTeX ($...$, \\frac, \\sqrt).',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const systemInstruction =
+    'You are an expert Bihar Board Class 12th NCERT Subject Teacher & Exam Evaluator covering Physics, Chemistry, Biology, Maths, Hindi, English, SST, Sanskrit, and Urdu. Read EVERY question across all pasted lines and all uploaded photos without missing a single one, verify facts/formulas/reactions 100%, write Board-Topper style single-flow answers in easy Hindi (direct 1-line definition + smooth explanation without headings, separate formula/example lines, single-line Samjho explanation for symbols/units), and generate a clean colored labeled SVG diagram ONLY when truly necessary.';
+
+  const isHeavyBatch = images.length > 2 || questionLineCount > 4;
+  const rawSolveAttempts: Array<{
+    model: 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
+    thinkingLevel: ThinkingLevel;
+    timeoutMs: number;
+    backoffMs: number;
+  }> = [
+    {
+      model: 'gemini-3.1-flash-lite',
+      thinkingLevel: isHeavyBatch ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM,
+      timeoutMs: isHeavyBatch ? 95000 : 60000,
+      backoffMs: 3200,
+    },
+    {
+      model: 'gemini-3.1-flash-lite',
+      thinkingLevel: ThinkingLevel.LOW,
+      timeoutMs: 75000,
+      backoffMs: 5500,
+    },
+    {
+      model: 'gemini-3.1-flash-lite',
+      thinkingLevel: ThinkingLevel.MINIMAL,
+      timeoutMs: 65000,
+      backoffMs: 1200,
+    },
+    {
+      model: 'gemini-4-hydrogen',
+      thinkingLevel: isHeavyBatch ? ThinkingLevel.MEDIUM : ThinkingLevel.HIGH,
+      timeoutMs: isHeavyBatch ? 110000 : 65000,
+      backoffMs: 0,
+    },
+  ];
+  const attempts = selectActiveModelAttempts(rawSolveAttempts);
+
+  type NormalizedSolvedAnswer = {
+    kyaHai: string;
+    kaiseHotaHai: string[];
+    exampleOrFormula: string;
+    mainKeyword?: string;
+    formulaText?: string;
+    exampleText?: string;
+    samjhoText?: string;
+    needsDiagram?: boolean;
+    diagramTitle?: string;
+    diagramSvg?: string;
+    diagramHighlightPart?: string;
+  };
+
+  type NormalizedSolvedItem = {
+    id: string;
+    questionNumber: number;
+    detectedSubject: string;
+    questionSummary: string;
+    answer: NormalizedSolvedAnswer;
+  };
+
+  try {
+    let solvedPayload: {
+      detectedSubject: string;
+      questionSummary: string;
+      answer: NormalizedSolvedAnswer;
+      items: NormalizedSolvedItem[];
+    } | null = null;
+    let lastError: unknown;
+
+    for (let i = 0; i < attempts.length; i++) {
+      const attempt = attempts[i];
+      try {
+        await acquireGeminiDispatchSlot(850);
+        const response = await withTimeout(
+          ai.models.generateContent({
+            model: attempt.model,
+            contents: {
+              parts: [...imageParts, { text: promptText }],
+            },
+            config: {
+              thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
+              systemInstruction,
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  detectedSubject: {
+                    type: Type.STRING,
+                    description: 'Overall primary subject name (e.g. Physics, Chemistry, Biology, Maths, Urdu, Hindi, English, SST).',
+                  },
+                  items: {
+                    type: Type.ARRAY,
+                    description: 'One solved item per individual question found in the pasted text and/or all uploaded photos, in sequential order.',
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        questionNumber: {
+                          type: Type.INTEGER,
+                          description: '1-based sequential index (1, 2, 3, ...).',
+                        },
+                        detectedSubject: {
+                          type: Type.STRING,
+                          description: 'Subject name for this specific question.',
+                        },
+                        questionSummary: {
+                          type: Type.STRING,
+                          description: 'Clean exact question text read from prompt line or image.',
+                        },
+                        answer: {
+                          type: Type.OBJECT,
+                          properties: {
+                            kyaHai: {
+                              type: Type.STRING,
+                              description: 'Direct 1-line definition WITHOUT any heading or numbering.',
+                            },
+                            kaiseHotaHai: {
+                              type: Type.ARRAY,
+                              items: { type: Type.STRING },
+                              description: '2-3 smooth flowing explanation sentences (4-5 for Long question) WITHOUT any heading.',
+                            },
+                            exampleOrFormula: { type: Type.STRING },
+                            mainKeyword: { type: Type.STRING },
+                            formulaText: { type: Type.STRING },
+                            exampleText: { type: Type.STRING },
+                            samjhoText: {
+                              type: Type.STRING,
+                              description: '1 crisp line explaining ONLY the symbols, Greek letters, units (Matrak), or hard words used in the answer in Hindi (empty string "" if none).',
+                            },
+                            needsDiagram: { type: Type.BOOLEAN },
+                            diagramTitle: { type: Type.STRING },
+                            diagramHighlightPart: { type: Type.STRING },
+                            diagramSvg: { type: Type.STRING },
+                          },
+                          required: [
+                            'kyaHai',
+                            'kaiseHotaHai',
+                            'mainKeyword',
+                            'needsDiagram',
+                          ],
+                        },
+                      },
+                      required: ['questionNumber', 'detectedSubject', 'questionSummary', 'answer'],
+                    },
+                  },
+                },
+                required: ['detectedSubject', 'items'],
+              },
+            },
+          }),
+          attempt.timeoutMs,
+          attempt.model
+        );
+
+        const rawText = (response.text || '').trim();
+        if (!rawText) throw new Error('Empty AI response');
+        const parsed = parseModelJson<{
+          detectedSubject?: unknown;
+          questionSummary?: unknown;
+          answer?: Record<string, unknown>;
+          items?: Array<Record<string, unknown>>;
+        }>(rawText);
+
+        const rawItemsList = Array.isArray(parsed.items) && parsed.items.length > 0
+          ? parsed.items
+          : parsed.answer
+          ? [
+              {
+                questionNumber: 1,
+                detectedSubject: parsed.detectedSubject,
+                questionSummary: parsed.questionSummary,
+                answer: parsed.answer,
+              },
+            ]
+          : [];
+
+        const baseTs = Date.now();
+        const normalizedItems: NormalizedSolvedItem[] = [];
+
+        rawItemsList.forEach((rawItem, idx) => {
+          const itemObj = rawItem && typeof rawItem === 'object' ? rawItem : {};
+          const rawAns =
+            itemObj.answer && typeof itemObj.answer === 'object'
+              ? (itemObj.answer as Record<string, unknown>)
+              : {};
+          const kyaHai = sanitizeBoardAnswerText(normalizeMathUnicode(cleanParagraph(rawAns.kyaHai, 550)));
+          const kaiseHotaHai = Array.isArray(rawAns.kaiseHotaHai)
+            ? rawAns.kaiseHotaHai
+                .slice(0, 6)
+                .map((pt) => sanitizeBoardAnswerText(normalizeMathUnicode(cleanStr(pt, 320))))
+                .filter(Boolean)
+            : [];
+          const formulaText = sanitizeFormulaText(
+            sanitizeBoardAnswerText(normalizeMathUnicode(cleanStr(rawAns.formulaText, 280)))
+          );
+          const exampleText = sanitizeBoardAnswerText(normalizeMathUnicode(cleanStr(rawAns.exampleText, 280)));
+          const samjhoText = sanitizeBoardAnswerText(
+            normalizeMathUnicode(cleanStr(rawAns.samjhoText, 320)).replace(/^\s*Samjho\s*[:\-]\s*/i, '')
+          ).trim();
+          const exampleOrFormula =
+            sanitizeBoardAnswerText(normalizeMathUnicode(cleanStr(rawAns.exampleOrFormula, 300))) ||
+            [formulaText, exampleText].filter(Boolean).join(' · ');
+          const mainKeyword = sanitizeBoardAnswerText(normalizeMathUnicode(cleanStr(rawAns.mainKeyword, 120)));
+          const safeSvg = Boolean(rawAns.needsDiagram) ? sanitizeSvgDiagram(rawAns.diagramSvg) : '';
+          const diagramTitle = safeSvg ? sanitizeBoardAnswerText(cleanStr(rawAns.diagramTitle, 140)) : '';
+          const diagramHighlightPart = safeSvg
+            ? sanitizeBoardAnswerText(cleanStr(rawAns.diagramHighlightPart, 140))
+            : '';
+
+          if (!kyaHai && kaiseHotaHai.length === 0) {
+            return;
+          }
+
+          const qSummary = normalizeMathUnicode(cleanParagraph(itemObj.questionSummary, 1000))
+            .replace(/^\s*(?:Q\.?\s*\d+[\.\:\)\-]?\s*|\d+[\.\)\-]\s+)/i, '')
+            .trim();
+
+          normalizedItems.push({
+            id: `sol-item-${baseTs}-${idx + 1}`,
+            questionNumber: normalizedItems.length + 1,
+            detectedSubject:
+              cleanStr(itemObj.detectedSubject, 50) ||
+              cleanStr(parsed.detectedSubject, 50) ||
+              subjectHint,
+            questionSummary: qSummary || `Question ${normalizedItems.length + 1}`,
+            answer: {
+              kyaHai: kyaHai || kaiseHotaHai[0] || '',
+              kaiseHotaHai: kyaHai ? kaiseHotaHai : kaiseHotaHai.slice(1),
+              exampleOrFormula,
+              ...(mainKeyword ? { mainKeyword } : {}),
+              ...(formulaText ? { formulaText } : {}),
+              ...(exampleText ? { exampleText } : {}),
+              ...(samjhoText ? { samjhoText } : {}),
+              ...(safeSvg
+                ? {
+                    needsDiagram: true,
+                    diagramSvg: safeSvg,
+                    ...(diagramTitle ? { diagramTitle } : {}),
+                    ...(diagramHighlightPart ? { diagramHighlightPart } : {}),
+                  }
+                : { needsDiagram: false }),
+            },
+          });
+        });
+
+        if (normalizedItems.length === 0) {
+          throw new Error('Incomplete answer payload');
+        }
+
+        const primarySubject =
+          cleanStr(parsed.detectedSubject, 50) ||
+          normalizedItems[0].detectedSubject ||
+          subjectHint;
+
+        solvedPayload = {
+          detectedSubject: primarySubject,
+          questionSummary:
+            normalizedItems.length === 1
+              ? normalizedItems[0].questionSummary
+              : `${normalizedItems.length} Questions (${primarySubject})`,
+          answer: normalizedItems[0].answer,
+          items: normalizedItems,
+        };
+        break;
+      } catch (err) {
+        lastError = err;
+        recordModelErrorCooldown(attempt.model, err);
+        const status =
+          typeof err === 'object' && err !== null && 'status' in err
+            ? Number((err as { status?: unknown }).status)
+            : 0;
+        if (i === attempts.length - 1 || status === 401 || status === 403 || !isTransientAiError(err)) {
+          throw err;
+        }
+        const nextAttempt = attempts[i + 1];
+        const waitMs =
+          nextAttempt && nextAttempt.model === attempt.model
+            ? computeRetryWaitMs(err, attempt.backoffMs)
+            : Math.min(800, attempt.backoffMs);
+        if (waitMs > 0) {
+          await sleep(waitMs);
+        }
+      }
+    }
+
+    if (!solvedPayload) {
+      if (lastError) throw lastError;
+      res.status(422).json({
+        error: 'Question samajhne me dikkat aayi. Kripya saaf photo ya clear text paste karein.',
+      });
+      return;
+    }
+
+    res.json({
+      result: {
+        id: `sol-${Date.now()}`,
+        ...solvedPayload,
+        createdAtIso: new Date().toISOString(),
+      },
+    });
+  } catch (err) {
+    console.error('Solve Question API error:', err);
+    if (res.headersSent) return;
+    const status =
+      typeof err === 'object' && err !== null && 'status' in err
+        ? Number((err as { status?: unknown }).status)
+        : 500;
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    if (status === 429 || rawMsg.includes('RESOURCE_EXHAUSTED')) {
+      res.status(429).json({
+        error: 'AI quota abhi busy/exceeded hai. Thodi der baad try karein.',
+      });
+      return;
+    }
+    if (status === 503 || rawMsg.includes('UNAVAILABLE')) {
+      res.status(503).json({
+        error: 'AI server par abhi load hai. 5 second baad dubara click karein.',
+      });
+      return;
+    }
+    res.status(500).json({
+      error: 'Answer nikalne me temporary server error aaya. Dubara koshish karein.',
+    });
   }
 }
 
@@ -1976,6 +2933,7 @@ async function startServer() {
 
   app.post('/api/extract-from-images', handleExtractFromImages);
   app.post('/api/generate-vvi-questions', handleGenerateVviQuestions);
+  app.post('/api/solve-question', handleSolveQuestion);
 
   app.post('/api/share-preview-refresh', async (req: Request, res: Response) => {
     const authUser = await verifyFirebaseIdToken(req.headers.authorization);

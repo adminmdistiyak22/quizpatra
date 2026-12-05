@@ -234,7 +234,7 @@ function parseFsNumber(field: FirestoreValue | undefined, fallback = 0): number 
 
 export async function fetchServerAppConfig(forceRefresh = false): Promise<ServerAppConfig> {
   const now = Date.now();
-  if (!forceRefresh && cachedAppConfig && now - cachedAppConfig.fetchedAtMs < 5000) {
+  if (!forceRefresh && cachedAppConfig && now - cachedAppConfig.fetchedAtMs < 30000) {
     return cachedAppConfig.data;
   }
 
@@ -432,6 +432,20 @@ function toFsValue(val: unknown): FirestoreValue {
   return { stringValue: String(val) };
 }
 
+export interface VviAnswerPayloadForCommit {
+  kyaHai: string;
+  kaiseHotaHai: string[];
+  exampleOrFormula: string;
+  mainKeyword?: string;
+  formulaText?: string;
+  exampleText?: string;
+  samjhoText?: string;
+  needsDiagram?: boolean;
+  diagramTitle?: string;
+  diagramSvg?: string;
+  diagramHighlightPart?: string;
+}
+
 export interface VviPaperPayloadForCommit {
   id: string;
   board: string;
@@ -441,12 +455,14 @@ export interface VviPaperPayloadForCommit {
   isAllChapters: boolean;
   totalMarks: string;
   medium: string;
+  outputMode?: 'only_question' | 'question_answer';
   questions: Array<{
     id: string;
     questionNumber: number;
     questionType: string;
     questionText: string;
     options?: { A: string; B: string; C: string; D: string };
+    answer?: VviAnswerPayloadForCommit;
     marks: string;
     chancePercent: number;
     chanceLabel: string;
@@ -503,6 +519,41 @@ export async function commitVviHistoryAndConsumeCreditServer(params: {
           },
         }
       : {}),
+    ...(q.answer && typeof q.answer === 'object'
+      ? {
+          answer: {
+            kyaHai: String(q.answer.kyaHai || '').slice(0, 550),
+            kaiseHotaHai: Array.isArray(q.answer.kaiseHotaHai)
+              ? q.answer.kaiseHotaHai.slice(0, 6).map((p) => String(p || '').slice(0, 320)).filter(Boolean)
+              : [],
+            exampleOrFormula: String(q.answer.exampleOrFormula || '').slice(0, 320),
+            ...(q.answer.mainKeyword
+              ? { mainKeyword: String(q.answer.mainKeyword).slice(0, 120) }
+              : {}),
+            ...(q.answer.formulaText
+              ? { formulaText: String(q.answer.formulaText).slice(0, 280) }
+              : {}),
+            ...(q.answer.exampleText
+              ? { exampleText: String(q.answer.exampleText).slice(0, 280) }
+              : {}),
+            ...(q.answer.samjhoText
+              ? { samjhoText: String(q.answer.samjhoText).slice(0, 320) }
+              : {}),
+            ...(q.answer.needsDiagram && q.answer.diagramSvg
+              ? {
+                  needsDiagram: true,
+                  diagramSvg: String(q.answer.diagramSvg).slice(0, 16000),
+                  ...(q.answer.diagramTitle
+                    ? { diagramTitle: String(q.answer.diagramTitle).slice(0, 140) }
+                    : {}),
+                  ...(q.answer.diagramHighlightPart
+                    ? { diagramHighlightPart: String(q.answer.diagramHighlightPart).slice(0, 140) }
+                    : {}),
+                }
+              : {}),
+          },
+        }
+      : {}),
     marks: String(q.marks || '2 Marks').slice(0, 40),
     chancePercent: Math.max(85, Math.min(99, Math.round(Number(q.chancePercent) || 90))),
     chanceLabel: String(q.chanceLabel || '2027 me Aane ka Chance: 90%').slice(0, 120),
@@ -519,15 +570,18 @@ export async function commitVviHistoryAndConsumeCreditServer(params: {
     isAllChapters: Boolean(params.paper.isAllChapters),
     totalMarks: String(params.paper.totalMarks || `${cleanQuestions.length} Marks`).slice(0, 40),
     medium: String(params.paper.medium || 'auto').slice(0, 20),
+    ...(params.paper.outputMode === 'question_answer'
+      ? { outputMode: 'question_answer' as const }
+      : { outputMode: 'only_question' as const }),
     questions: cleanQuestions,
     generatedAtIso: String(params.paper.generatedAtIso || new Date().toISOString()).slice(0, 64),
   };
 
   const commitUrl = `https://firestore.googleapis.com/v1/${docBase}:commit`;
-  const buildCommitBody = (credits: number, updateTime?: string) => ({
+  const buildCommitBody = (credits: number, updateTime?: string, useExistsOnly = false) => ({
     writes: [
       {
-        currentDocument: updateTime ? { updateTime } : { exists: true },
+        currentDocument: !useExistsOnly && updateTime ? { updateTime } : { exists: true },
         update: {
           name: userDocName,
           fields: {
@@ -570,10 +624,25 @@ export async function commitVviHistoryAndConsumeCreditServer(params: {
     ],
   });
 
+  // Refresh latest credits + updateTime right after AI generation finishes so stale pre-AI updateTime does not trigger 400 FAILED_PRECONDITION
   let activeCredits = params.currentCredits;
   let activeUpdateTime = params.userUpdateTime;
+  try {
+    const latest = await fetchUserEntitlementServer(params.uid, params.idToken);
+    if (!latest.exists || latest.vviCredits < 1) {
+      throw new Error('Insufficient VVI credits');
+    }
+    activeCredits = latest.vviCredits;
+    activeUpdateTime = latest.updateTime;
+  } catch (preErr) {
+    if (preErr instanceof Error && preErr.message === 'Insufficient VVI credits') {
+      throw preErr;
+    }
+    // Proceed with previously verified credits & updateTime if transient lookup hiccup occurs
+  }
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let useExistsOnly = false;
+  for (let attempt = 0; attempt < 3; attempt++) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
@@ -583,28 +652,36 @@ export async function commitVviHistoryAndConsumeCreditServer(params: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${params.idToken}`,
         },
-        body: JSON.stringify(buildCommitBody(activeCredits, activeUpdateTime)),
+        body: JSON.stringify(buildCommitBody(activeCredits, activeUpdateTime, useExistsOnly)),
         signal: controller.signal,
       });
       if (resp.ok) {
         break;
       }
       const errText = await resp.text().catch(() => '');
-      // Retry once with fresh user entitlement on optimistic-lock conflict (409/412)
-      if ((resp.status === 409 || resp.status === 412) && attempt === 0) {
+      const isPreconditionOrConflict =
+        resp.status === 409 ||
+        resp.status === 412 ||
+        (resp.status === 400 && errText.includes('FAILED_PRECONDITION'));
+
+      // Retry with fresh user entitlement (and fall back to { exists: true } if updateTime precondition still mismatches)
+      if (isPreconditionOrConflict && attempt < 2) {
         const fresh = await fetchUserEntitlementServer(params.uid, params.idToken);
         if (!fresh.exists || fresh.vviCredits < 1) {
           throw new Error('Insufficient VVI credits');
         }
         activeCredits = fresh.vviCredits;
         activeUpdateTime = fresh.updateTime;
+        if (attempt >= 1) {
+          useExistsOnly = true;
+        }
         continue;
       }
-      if (resp.status >= 500 && attempt === 0) {
+      if (resp.status >= 500 && attempt < 2) {
         await new Promise((r) => setTimeout(r, 350));
         continue;
       }
-      throw new Error(`Firestore credit commit failed (${resp.status}): ${errText.slice(0, 180)}`);
+      throw new Error(`Firestore credit commit failed (${resp.status}): ${errText.slice(0, 500)}`);
     } finally {
       clearTimeout(timer);
     }

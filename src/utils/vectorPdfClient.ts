@@ -1,5 +1,6 @@
 import type {
   AppConfig,
+  BoardVviAnswer,
   BoardVviPaper,
   CustomBrandTheme,
   QuizQuestion,
@@ -47,6 +48,7 @@ export type ExtendedPdfBlock = PdfBlock & {
   questionTypeLabel?: string;
   chanceLabel?: string;
   reason2027?: string;
+  vviAnswer?: BoardVviAnswer;
 };
 
 export interface ExtendedPdfDocumentData extends Omit<PdfDocumentData, 'mcqMode' | 'blocks'> {
@@ -308,6 +310,7 @@ export function buildVviVectorDocument(params: {
         questionTypeLabel: 'MCQ',
         chanceLabel: q.chanceLabel || `2027 me Aane ka Chance: ${q.chancePercent || 90}%`,
         reason2027: q.reason2027 || '',
+        ...(q.answer ? { vviAnswer: q.answer } : {}),
       };
     }
 
@@ -322,9 +325,13 @@ export function buildVviVectorDocument(params: {
       questionTypeLabel: q.questionType || 'Question',
       chanceLabel: q.chanceLabel || `2027 me Aane ka Chance: ${q.chancePercent || 90}%`,
       reason2027: q.reason2027 || '',
+      ...(q.answer ? { vviAnswer: q.answer } : {}),
     };
   });
 
+  const hasAnswers =
+    paper.outputMode === 'question_answer' ||
+    (paper.questions || []).some((q) => Boolean(q.answer));
   const effectiveThemeId = themePresetId || settings.themeId;
   const effectiveCustomBrand = customBrandTheme || settings.customBrandTheme;
   const effectiveColor = colorTheme || mapThemeIdToVectorColor(effectiveThemeId);
@@ -340,7 +347,9 @@ export function buildVviVectorDocument(params: {
   return {
     instituteName: resolvedName || `${paper.board} 2027 Exam Predictor`,
     docTitle: `${paper.board} Class ${paper.classLevel} — ${paper.subject} (2027 VVI Questions)`,
-    subtitle: `${paper.chapterLabel} · 2027 Board Exam High-Chance (85%+) Selection (Questions Only)`,
+    subtitle: `${paper.chapterLabel} · 2027 Board Exam High-Chance (85%+) Selection (${
+      hasAnswers ? 'Question & Answer' : 'Questions Only'
+    })`,
     batchOrClass: `Class ${paper.classLevel}`,
     dateText: '',
     timeLimit: '',

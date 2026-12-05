@@ -323,9 +323,23 @@ function sanitizeFreeThemeConfig(
 export async function saveAppConfig(config: AppConfig): Promise<void> {
   const path = 'appConfig/public';
   try {
+    const cleanSiteLogo = (config.siteLogoUrl || '').trim();
+    const cleanUpiQr = (config.upiQrUrl || '').trim();
+    const cleanWatermarkLogo = (config.watermarkLogoUrl || '').trim();
+
+    if (cleanUpiQr.length > 350000) {
+      throw new Error('QR_IMAGE_TOO_LARGE');
+    }
+    if (cleanSiteLogo.length > 200000) {
+      throw new Error('SITE_LOGO_TOO_LARGE');
+    }
+    if (cleanWatermarkLogo.length > 200000) {
+      throw new Error('WATERMARK_LOGO_TOO_LARGE');
+    }
+
     const sanitized: Record<string, unknown> = {
       siteName: (config.siteName || '').trim().slice(0, 60) || 'QuizPatra',
-      siteLogoUrl: (config.siteLogoUrl || '').trim().slice(0, 200000),
+      siteLogoUrl: cleanSiteLogo,
       shareImageUrl: '',
       shareTitle: (config.shareTitle || '').trim().slice(0, 140) || DEFAULT_APP_CONFIG.shareTitle,
       shareDescription:
@@ -339,9 +353,9 @@ export async function saveAppConfig(config: AppConfig): Promise<void> {
       planVvi6Price: Math.max(1, Math.min(100000, Math.round(Number(config.planVvi6Price) || 99))),
       upiId: (config.upiId || '').trim().slice(0, 120) || 'quizpatra@upi',
       upiMerchantName: (config.upiMerchantName || '').trim().slice(0, 100) || 'QuizPatra Studio',
-      upiQrUrl: (config.upiQrUrl || '').slice(0, 350000),
+      upiQrUrl: cleanUpiQr,
       watermarkText: (config.watermarkText || '').trim().slice(0, 60) || 'QuizPatra.in',
-      watermarkLogoUrl: (config.watermarkLogoUrl || '').slice(0, 200000),
+      watermarkLogoUrl: cleanWatermarkLogo,
       watermarkOpacity: Math.max(2, Math.min(35, Number(config.watermarkOpacity) || 8)),
       watermarkEnabled: Boolean(config.watermarkEnabled),
       youtubeUrl: (config.youtubeUrl || '').trim().slice(0, 300),
@@ -370,6 +384,10 @@ export async function saveAppConfig(config: AppConfig): Promise<void> {
       maintenanceMessage: (config.maintenanceMessage || '').trim().slice(0, 320),
       updatedAt: serverTimestamp(),
     };
+    const approxBytes = JSON.stringify({ ...sanitized, updatedAt: '' }).length;
+    if (approxBytes > 940000) {
+      throw new Error('CONFIG_DOC_TOO_LARGE');
+    }
     await setDoc(doc(db, 'appConfig', 'public'), sanitized);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -625,6 +643,44 @@ export async function saveVviHistoryAndConsumeCredit(
             },
           }
         : {}),
+      ...(q.answer && typeof q.answer === 'object'
+        ? {
+            answer: {
+              kyaHai: String(q.answer.kyaHai || '').slice(0, 550),
+              kaiseHotaHai: Array.isArray(q.answer.kaiseHotaHai)
+                ? q.answer.kaiseHotaHai
+                    .slice(0, 6)
+                    .map((p) => String(p || '').slice(0, 320))
+                    .filter(Boolean)
+                : [],
+              exampleOrFormula: String(q.answer.exampleOrFormula || '').slice(0, 320),
+              ...(q.answer.mainKeyword
+                ? { mainKeyword: String(q.answer.mainKeyword).slice(0, 120) }
+                : {}),
+              ...(q.answer.formulaText
+                ? { formulaText: String(q.answer.formulaText).slice(0, 280) }
+                : {}),
+              ...(q.answer.exampleText
+                ? { exampleText: String(q.answer.exampleText).slice(0, 280) }
+                : {}),
+              ...(q.answer.samjhoText
+                ? { samjhoText: String(q.answer.samjhoText).slice(0, 320) }
+                : {}),
+              ...(q.answer.needsDiagram && q.answer.diagramSvg
+                ? {
+                    needsDiagram: true,
+                    diagramSvg: String(q.answer.diagramSvg).slice(0, 16000),
+                    ...(q.answer.diagramTitle
+                      ? { diagramTitle: String(q.answer.diagramTitle).slice(0, 140) }
+                      : {}),
+                    ...(q.answer.diagramHighlightPart
+                      ? { diagramHighlightPart: String(q.answer.diagramHighlightPart).slice(0, 140) }
+                      : {}),
+                  }
+                : {}),
+            },
+          }
+        : {}),
       marks: String(q.marks || '2 Marks').slice(0, 40),
       chancePercent: Math.max(85, Math.min(99, Math.round(Number(q.chancePercent) || 90))),
       chanceLabel: String(q.chanceLabel || '2027 me Aane ka Chance: 90%').slice(0, 120),
@@ -651,6 +707,7 @@ export async function saveVviHistoryAndConsumeCredit(
       isAllChapters: Boolean(paper.isAllChapters),
       totalMarks,
       medium: paper.medium || 'auto',
+      outputMode: paper.outputMode === 'question_answer' ? 'question_answer' : 'only_question',
       questions: cleanQuestions,
       generatedAtIso: String(paper.generatedAtIso || new Date().toISOString()).slice(0, 64),
     };

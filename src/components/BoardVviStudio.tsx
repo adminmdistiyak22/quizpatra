@@ -41,6 +41,7 @@ import {
   BoardLanguageMedium,
   BoardName,
   BoardSubject,
+  BoardVviOutputMode,
   BoardVviPaper,
   CustomBrandTheme,
   PaidPlanId,
@@ -55,8 +56,10 @@ import {
   getPresetDisplayName,
   resolveA4Palette,
 } from '../utils/themePalette';
+import { buildBoardVviPdfFileName } from '../utils/pdfFileName';
 import { buildVviVectorDocument, generateVectorPDF } from '../utils/vectorPdfClient';
 import { BrandThemeSelector } from './BrandThemeSelector';
+import { SafeDiagramViewer } from './SafeDiagramViewer';
 
 interface BoardVviStudioProps {
   user: User | null;
@@ -145,6 +148,7 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
   const [customCountInput, setCustomCountInput] = useState<string>('10');
   const [selectedTypes, setSelectedTypes] = useState<string[]>(SUBJECT_QUESTION_TYPES.Physics);
   const [medium, setMedium] = useState<BoardLanguageMedium>('auto');
+  const [outputMode, setOutputMode] = useState<BoardVviOutputMode>('only_question');
 
   const [branding, setBranding] = useState<VviBrandingState>(() =>
     loadInitialVviBranding(studioSettings)
@@ -290,7 +294,7 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
     setGenerating(true);
     try {
       const controller = new AbortController();
-      const timeoutMs = safeCount > 25 ? 125000 : 100000;
+      const timeoutMs = outputMode === 'question_answer' ? 210000 : safeCount > 25 ? 140000 : 100000;
       const timer = window.setTimeout(() => controller.abort(), timeoutMs);
 
       const payloadBody = JSON.stringify({
@@ -302,6 +306,7 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
         count: safeCount,
         questionTypes: typesToSend,
         medium: showMediumSelector ? medium : 'auto',
+        outputMode,
         excludeQuestions,
         variationSeed: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       });
@@ -474,9 +479,7 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
         isProActive: hasPaidVviAccess,
       });
 
-      const slugBoard = targetPaper.board.toLowerCase().replace(/\s+/g, '-');
-      const slugSub = targetPaper.subject.toLowerCase().replace(/\s+/g, '-');
-      const fileName = `${slugBoard}-class-${targetPaper.classLevel}-${slugSub}-vvi-questions.pdf`;
+      const fileName = buildBoardVviPdfFileName(targetPaper, { selectedTypes });
 
       const url = URL.createObjectURL(pdfBlob);
       const anchor = document.createElement('a');
@@ -536,7 +539,7 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
             2027 Board Exam High-Chance Question Bank
           </span>
           <span aria-hidden="true">·</span>
-          <span>Bihar Board &amp; CBSE · Sirf 85%+ Chance Wale Questions (No Answers · Vector PDF)</span>
+          <span>Bihar Board &amp; CBSE · Sirf 85%+ Chance Wale Questions (Only Question / Question &amp; Answer · Vector PDF)</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -988,6 +991,50 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
             </div>
           )}
 
+          {/* Kya Chahiye? (Only Question vs Question & Answer) */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+              Kya Chahiye?
+            </label>
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Kya Chahiye?">
+              {(
+                [
+                  { value: 'only_question', label: 'Only Question' },
+                  { value: 'question_answer', label: 'Question & Answer' },
+                ] as const
+              ).map((opt) => {
+                const isSelected = outputMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    onClick={() => setOutputMode(opt.value)}
+                    className={`py-2 px-3 rounded-xl border text-left text-xs font-semibold flex items-center gap-2 transition-all ${
+                      isSelected
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-200 border-indigo-600 ring-1 ring-indigo-600'
+                        : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-300'
+                    }`}
+                  >
+                    <span
+                      className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                        isSelected
+                          ? 'border-indigo-600 dark:border-indigo-400'
+                          : 'border-slate-400 dark:border-slate-500'
+                      }`}
+                    >
+                      {isSelected && (
+                        <span className="w-2 h-2 rounded-full bg-indigo-600 dark:bg-indigo-400" />
+                      )}
+                    </span>
+                    <span className="truncate">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Generate Button */}
           <button
             type="button"
@@ -1298,7 +1345,9 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
                     </div>
                   </div>
                   <span className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300 shrink-0">
-                    85%+ Chance · Questions Only
+                    {paper.outputMode === 'question_answer' || paper.questions.some((q) => Boolean(q.answer))
+                      ? '85%+ Chance · Question & Answer'
+                      : '85%+ Chance · Questions Only'}
                   </span>
                 </div>
 
@@ -1414,6 +1463,97 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
                         </div>
                       )}
 
+                      {/* Question & Answer Mode: Board-Topper Single-Flow Easy Hindi Answer */}
+                      {q.answer && (() => {
+                        const ans = q.answer;
+                        const rawKeyword = (ans.mainKeyword || '').trim();
+                        const highlightKeyword = (txt: string) => {
+                          if (!rawKeyword || rawKeyword.length < 2 || !txt) return txt;
+                          const escapeReg = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                          const keyRegex = new RegExp(`(${escapeReg(rawKeyword)})`, 'gi');
+                          const parts = txt.split(keyRegex);
+                          return parts.map((part, i) => {
+                            if (part.toLowerCase() !== rawKeyword.toLowerCase()) {
+                              return <React.Fragment key={i}>{part}</React.Fragment>;
+                            }
+                            const prevChar = i > 0 ? parts[i - 1].slice(-1) : '';
+                            const nextChar = i + 1 < parts.length ? parts[i + 1].charAt(0) : '';
+                            const touchesWord =
+                              /[A-Za-z0-9\u0900-\u097f]/.test(prevChar) ||
+                              /[A-Za-z0-9\u0900-\u097f]/.test(nextChar);
+                            return touchesWord ? (
+                              <React.Fragment key={i}>{part}</React.Fragment>
+                            ) : (
+                              <mark
+                                key={i}
+                                className="bg-yellow-200 text-slate-900 px-1 py-0.5 rounded font-semibold"
+                              >
+                                {part}
+                              </mark>
+                            );
+                          });
+                        };
+                        const flowingAnswerText = [
+                          ans.kyaHai,
+                          ...(Array.isArray(ans.kaiseHotaHai) ? ans.kaiseHotaHai : []),
+                        ]
+                          .map((s) => (s || '').trim())
+                          .filter(Boolean)
+                          .join(' ');
+
+                        return (
+                          <div
+                            dir={isUrduPaper ? 'rtl' : 'ltr'}
+                            className={`rounded-xl border border-slate-200 border-l-4 border-l-indigo-600 bg-white p-3.5 space-y-1.5 text-slate-800 ${
+                              isUrduPaper ? 'font-urdu text-right text-[15px]' : 'text-[13px] leading-relaxed'
+                            }`}
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-extrabold text-indigo-900 text-xs uppercase tracking-wide">
+                                Answer:
+                              </span>
+                            </div>
+
+                            {flowingAnswerText && (
+                              <p className="text-slate-800 leading-relaxed">
+                                {highlightKeyword(flowingAnswerText)}
+                              </p>
+                            )}
+
+                            {ans.formulaText && (
+                              <p className="text-blue-700 font-semibold">
+                                Formula: {ans.formulaText}
+                              </p>
+                            )}
+
+                            {ans.exampleText ? (
+                              <p className="text-emerald-700 font-semibold">
+                                Example: {ans.exampleText}
+                              </p>
+                            ) : !ans.formulaText && ans.exampleOrFormula ? (
+                              <p className="text-emerald-700 font-semibold">
+                                {ans.exampleOrFormula}
+                              </p>
+                            ) : null}
+
+                            {ans.samjhoText && (
+                              <p className="text-xs text-slate-600 pt-0.5 leading-relaxed">
+                                <span className="font-bold text-slate-800 me-1">Samjho:</span>
+                                {ans.samjhoText}
+                              </p>
+                            )}
+
+                            {ans.needsDiagram && ans.diagramSvg && (
+                              <SafeDiagramViewer
+                                svg={ans.diagramSvg}
+                                title={ans.diagramTitle}
+                                highlightPart={ans.diagramHighlightPart}
+                              />
+                            )}
+                          </div>
+                        );
+                      })()}
+
                       {/* 1-Line Reason Why Predicted for 2027 */}
                       {q.reason2027 && (
                         <div className="px-3 py-2 rounded-lg bg-slate-100/90 border-l-2 border-emerald-600 text-xs text-slate-700 leading-snug">
@@ -1436,7 +1576,7 @@ export const BoardVviStudio: React.FC<BoardVviStudioProps> = ({
                   2027 Board Exam High-Chance Questions Yahan Dikhenge
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Left panel se <strong>Board</strong>, <strong>Class</strong>, <strong>Subject</strong>, aur <strong>Question Types</strong> chunein. AI pichle 5–7 saal ka PYQ pattern, 2–3 saal se missing topics, aur sabse zyada weightage wale chapters analyze karke sirf <strong>85%+ Chance</strong> wale questions (1-line Reason ke saath, bina answer) dega.
+                  Left panel se <strong>Board</strong>, <strong>Class</strong>, <strong>Subject</strong>, <strong>Question Types</strong> aur <strong>Kya Chahiye? (Only Question / Question &amp; Answer)</strong> chunein. AI pichle 5–7 saal ka PYQ pattern, 2–3 saal se missing topics, aur sabse zyada weightage wale chapters analyze karke sirf <strong>85%+ Chance</strong> wale questions dega.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
