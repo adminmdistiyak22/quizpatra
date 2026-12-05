@@ -124,7 +124,11 @@ export async function testConnection(): Promise<void> {
 testConnection();
 
 export function isAdminUser(user: User | null): boolean {
-  return Boolean(user && user.email === ADMIN_EMAIL && user.emailVerified);
+  return Boolean(
+    user &&
+      user.emailVerified &&
+      user.email?.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase()
+  );
 }
 
 export function isPlanActive(profile: UserProfile | null, nowMs: number = Date.now()): boolean {
@@ -388,9 +392,66 @@ export async function saveAppConfig(config: AppConfig): Promise<void> {
     if (approxBytes > 940000) {
       throw new Error('CONFIG_DOC_TOO_LARGE');
     }
-    await setDoc(doc(db, 'appConfig', 'public'), sanitized);
+    try {
+      await setDoc(doc(db, 'appConfig', 'public'), sanitized);
+    } catch (firstErr) {
+      const errCode = (firstErr as { code?: string } | null)?.code || '';
+      const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      if ((errCode === 'permission-denied' || /permission/i.test(errMsg)) && auth.currentUser) {
+        await auth.currentUser.getIdToken(true);
+        await setDoc(doc(db, 'appConfig', 'public'), sanitized);
+      } else {
+        throw firstErr;
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveUpiConfig(params: {
+  upiId: string;
+  upiMerchantName: string;
+  upiQrUrl?: string;
+}): Promise<void> {
+  const path = 'appConfig/public';
+  try {
+    const cleanUpiQr = (params.upiQrUrl || '').trim();
+    if (cleanUpiQr.length > 350000) {
+      throw new Error('QR_IMAGE_TOO_LARGE');
+    }
+    const cleanUpiId = (params.upiId || '').trim().slice(0, 120) || 'quizpatra@upi';
+    const cleanMerchantName =
+      (params.upiMerchantName || '').trim().slice(0, 100) || 'QuizPatra Studio';
+
+    const payload = {
+      upiId: cleanUpiId,
+      upiMerchantName: cleanMerchantName,
+      upiQrUrl: cleanUpiQr,
+      updatedAt: serverTimestamp(),
+    };
+
+    const ref = doc(db, 'appConfig', 'public');
+    try {
+      await updateDoc(ref, payload);
+    } catch (firstErr) {
+      const errCode = (firstErr as { code?: string } | null)?.code || '';
+      const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      if (errCode === 'not-found' || /no document to update/i.test(errMsg)) {
+        await saveAppConfig({
+          ...DEFAULT_APP_CONFIG,
+          ...payload,
+          updatedAt: undefined,
+        } as AppConfig);
+      } else if ((errCode === 'permission-denied' || /permission/i.test(errMsg)) && auth.currentUser) {
+        await auth.currentUser.getIdToken(true);
+        await updateDoc(ref, payload);
+      } else {
+        throw firstErr;
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

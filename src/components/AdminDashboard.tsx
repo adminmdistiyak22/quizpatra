@@ -57,10 +57,12 @@ import {
   fetchAppConfigOnce,
   formatDateTime,
   getUserVviCredits,
+  isAdminUser,
   isPlanActive,
   makeSafeId,
   rejectPaymentRequest,
   saveAppConfig,
+  saveUpiConfig,
   subscribeAllPages,
   subscribeAllPayments,
   subscribeAllTickets,
@@ -441,6 +443,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   };
 
+  const formatSaveErrorToast = (err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (raw.includes('QR_IMAGE_TOO_LARGE')) {
+      return 'UPI QR scanner image bahut badi hai. Chhoti QR photo upload karein.';
+    }
+    if (raw.includes('SITE_LOGO_TOO_LARGE')) {
+      return 'Website logo bahut bada hai. Chhoti logo image upload karein.';
+    }
+    if (raw.includes('WATERMARK_LOGO_TOO_LARGE')) {
+      return 'Watermark logo bahut bada hai. Chhoti logo image upload karein.';
+    }
+    if (raw.includes('CONFIG_DOC_TOO_LARGE') || raw.includes('exceeds the maximum')) {
+      return 'Uploaded images ka total size zyada ho gaya hai. Ek image chhoti karein.';
+    }
+    if (raw.includes('permission') || raw.includes('PERMISSION_DENIED')) {
+      let detailEmail = auth.currentUser?.email || '';
+      let detailErr = '';
+      try {
+        const parsed = JSON.parse(raw) as { error?: string; authInfo?: { email?: string } };
+        detailEmail = parsed.authInfo?.email || detailEmail;
+        detailErr = parsed.error || '';
+      } catch {
+        detailErr = raw;
+      }
+      if (!isAdminUser(auth.currentUser)) {
+        return `Admin permission error: Abhi (${detailEmail || 'signed-out'}) login hai — Admin Gmail se login karein.`;
+      }
+      return `Admin permission error (${detailEmail || 'unknown'}): ${detailErr || 'Admin Gmail se dobara login karke try karein.'}`;
+    }
+    return 'Settings save karne me problem aayi.';
+  };
+
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     setSavingConfig(true);
@@ -454,16 +488,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setDirtyConfig(false);
       onNotify('success', 'Settings, Branding, Share Preview & Links live update ho gaye!');
     } catch (err) {
-      const raw = err instanceof Error ? err.message : String(err);
-      if (raw.includes('QR_IMAGE_TOO_LARGE')) {
-        onNotify('error', 'UPI QR scanner image bahut badi hai. Chhoti QR photo upload karein.');
-      } else if (raw.includes('CONFIG_DOC_TOO_LARGE') || raw.includes('exceeds the maximum')) {
-        onNotify('error', 'Uploaded images ka total size zyada ho gaya hai. Ek image chhoti karein.');
-      } else if (raw.includes('permission') || raw.includes('PERMISSION_DENIED')) {
-        onNotify('error', 'Admin permission error: Admin Gmail se dobara login karke try karein.');
-      } else {
-        onNotify('error', 'Settings save karne me problem aayi.');
-      }
+      onNotify('error', formatSaveErrorToast(err));
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleSaveUpiConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingConfig(true);
+    try {
+      await saveUpiConfig({
+        upiId: draftConfig.upiId,
+        upiMerchantName: draftConfig.upiMerchantName,
+        upiQrUrl: draftConfig.upiQrUrl,
+      });
+      setDirtyConfig(false);
+      onNotify('success', 'UPI ID, Merchant Name & QR Scanner live update ho gaye!');
+    } catch (err) {
+      onNotify('error', formatSaveErrorToast(err));
     } finally {
       setSavingConfig(false);
     }
@@ -2393,7 +2436,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             className="w-full shrink-0 snap-start space-y-6"
           >
             <form
-              onSubmit={handleSaveConfig}
+              onSubmit={handleSaveUpiConfig}
               className="bg-[#131C2E] border border-slate-800/90 rounded-2xl p-5 space-y-5"
             >
               <div>
